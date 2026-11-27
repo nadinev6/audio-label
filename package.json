@@ -11,12 +11,23 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "server": "powershell -ExecutionPolicy Bypass -File run-server.ps1",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.103.1"
+    "@supabase/supabase-js": "^2.103.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0"
   },
   "devDependencies": {
-    "vite": "^6.3.5"
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/react-router-dom": "^5.3.3",
+    "@vitejs/plugin-react": "^4.3.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.3.5",
+    "vite-plugin-svgr": "^4.3.1"
   }
 }

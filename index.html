@@ -3,10 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Audio Label</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="stylesheet" href="/src/index.css" />
+    <title>Audio Label — Agency Control Center</title>
+    <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <div class="mesh-container">
@@ -19,7 +17,8 @@
     <div id="login-overlay">
       <div class="login-frame">
         <div class="hero-section">
-          <h1>AUDIO<br>LABEL</h1>
+          <h1>Audio<br />Label</h1>
+          <p class="hero-sub">Self-hosted audio annotation platform for low-resource languages and code-switched dialects.</p>
         </div>
         <div id="login-card">
           <form id="login-form" autocomplete="on" novalidate>
@@ -31,7 +30,7 @@
               <label for="login-password">Password</label>
               <input id="login-password" type="password" name="password" autocomplete="current-password" required placeholder="••••••••" />
             </div>
-            <button id="btn-signin" type="submit">Sign In</button>
+            <button id="btn-signin" type="submit">Sign in</button>
             <div id="login-error"></div>
           </form>
         </div>
@@ -41,7 +40,7 @@
     <!-- App shell (hidden until authenticated) -->
     <div id="app-shell">
       <div id="chrome">
-        <a href="#/teams" class="btn-nav">Teams</a>
+        <a href="#/label-studio" class="btn-nav">Label Studio</a>
         <div id="task-meta"></div>
         <div id="status"></div>
         <button type="button" id="btn-signout">Sign out</button>
@@ -50,6 +49,7 @@
     </div>
 
     <div id="save-banner"></div>
+
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

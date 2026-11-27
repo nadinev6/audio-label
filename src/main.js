@@ -1,24 +1,24 @@
 import { initAuth } from './auth.js';
-import { renderTeams } from './pages/teams.js';
-import { renderTeam } from './pages/team.js';
-import { renderProject } from './pages/project.js';
-import { renderCreateProject } from './pages/projects.js';
+import { renderLabelStudio } from './pages/label-studio.js';
 import { renderReview, renderSpecificTask } from './pages/review.js';
+import { renderRegister } from './pages/register.js';
+import { renderProject } from './pages/project.js';
 
 const routes = [
-  { pattern: /^\/teams$/, handler: renderTeams },
-  { pattern: /^\/teams\/([a-f0-9-]+)\/projects\/new$/, handler: (m) => renderCreateProject(m[1]) },
-  { pattern: /^\/teams\/([a-f0-9-]+)$/, handler: (m) => renderTeam(m[1]) },
+  { pattern: /^\/label-studio$/, handler: renderLabelStudio },
   { pattern: /^\/projects\/([a-f0-9-]+)\/review\/([a-f0-9-]+)$/, handler: (m) => renderSpecificTask(m[1], m[2]) },
+  { pattern: /^\/projects\/([a-f0-9-]+)\/review$/, handler: (m) => renderReview(m[1]) },
   { pattern: /^\/projects\/([a-f0-9-]+)$/, handler: (m) => renderProject(m[1]) },
+  { pattern: /^\/register(\?.*)?$/, handler: () => renderRegister() },
 ];
 
 function route() {
-  const hash = window.location.hash.slice(1) || '/teams';
+  const hash = window.location.hash.slice(1) || '/label-studio';
   for (const { pattern, handler } of routes) {
     const m = hash.match(pattern);
     if (m) {
-      document.getElementById('chrome').style.display = 'flex';
+      const chrome = document.getElementById('chrome');
+      if (chrome) chrome.style.display = 'flex';
       handler(m);
       return;
     }
@@ -40,7 +40,7 @@ function startApp() {
   if (window.location.hash) {
     route();
   } else {
-    window.location.hash = '#/teams';
+    window.location.hash = '#/label-studio';
   }
 }
 

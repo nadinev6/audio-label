@@ -4,6 +4,9 @@ let currentTask = null;
 let currentProject = null;
 let audioEl = null;
 let startTime = 0;
+let collectionRecorder = null;
+let collectionChunks = [];
+let collectionAudioBlob = null;
 
 export async function renderReview(projectId, project = null) {
   if (!project) {
@@ -33,6 +36,7 @@ export async function renderReview(projectId, project = null) {
           <div class="input-group">
             <label>Model Transcript</label>
             <div id="model-transcript" class="transcript-display"></div>
+            <div id="asr-status" class="text-muted" style="margin-top:8px; min-height:18px;"></div>
           </div>
 
           <div class="input-group" style="flex:1">
@@ -52,6 +56,7 @@ export async function renderReview(projectId, project = null) {
 
           <div class="review-actions">
             <button class="btn btn-primary btn-lg" id="btn-submit">Submit Annotation</button>
+            <button class="btn btn-ghost" id="btn-run-asr">Run ASR (Hugging Face)</button>
           </div>
         </div>
       </div>
@@ -89,6 +94,7 @@ export async function renderSpecificTask(projectId, taskId) {
           <div class="input-group">
             <label>Model Transcript</label>
             <div id="model-transcript" class="transcript-display"></div>
+            <div id="asr-status" class="text-muted" style="margin-top:8px; min-height:18px;"></div>
           </div>
 
           <div class="input-group" style="flex:1">
@@ -108,6 +114,7 @@ export async function renderSpecificTask(projectId, taskId) {
 
           <div class="review-actions">
             <button class="btn btn-primary btn-lg" id="btn-submit">Submit Annotation</button>
+            <button class="btn btn-ghost" id="btn-run-asr">Run ASR (Hugging Face)</button>
           </div>
         </div>
       </div>
@@ -141,14 +148,15 @@ function populateTask(task) {
     { value: 'pidgin_loss', title: 'Pidgin loss', color: '#9b59b6' },
     { value: 'no_issues', title: 'No issues', color: '#2ecc71' },
   ];
+  const isCollection = task.task_type === 'collection';
 
   document.getElementById('review-status').textContent =
     `Type: ${task.task_type} · Language: ${metadata.language || '—'} · Gender: ${metadata.gender || '—'} · Domain: ${metadata.domain || '—'}`;
 
-  const transcript = segData.transcript || '';
-  document.getElementById('model-transcript').textContent = transcript;
-
+  const transcript = segData.transcript || segData.prompt || '';
+  document.getElementById('model-transcript').textContent = isCollection ? (segData.prompt || transcript || 'Record the prompt below.') : transcript;
   document.getElementById('corrected-transcript').value = '';
+  document.getElementById('corrected-transcript').placeholder = isCollection ? 'Type the transcript you captured...' : 'Type your corrected transcript here...';
 
   const labelGrid = document.getElementById('label-buttons');
   labelGrid.innerHTML = '';
@@ -162,9 +170,94 @@ function populateTask(task) {
     labelGrid.appendChild(btn);
   }
 
+  const runAsrBtn = document.getElementById('btn-run-asr');
+  if (runAsrBtn) {
+    runAsrBtn.onclick = async () => {
+      const asrStatus = document.getElementById('asr-status');
+      const audioUrl = segData.audio_url || '';
+      if (!audioUrl) {
+        if (asrStatus) asrStatus.textContent = 'No audio URL available for ASR.';
+        return;
+      }
+      if (asrStatus) asrStatus.textContent = 'Running ASR...';
+      runAsrBtn.disabled = true;
+      try {
+        const result = await api.asr.transcribe({ audio_url: audioUrl, language: metadata.language || undefined });
+        const text = result.full_transcript || (result.segments || []).map((s) => s.transcript).join(' ').trim();
+        if (text) {
+          document.getElementById('model-transcript').textContent = text;
+          const correctedEl = document.getElementById('corrected-transcript');
+          if (correctedEl && !correctedEl.value) correctedEl.value = text;
+        }
+        if (asrStatus) asrStatus.textContent = text ? 'ASR complete — review and correct the transcript.' : 'ASR returned no transcript.';
+      } catch (err) {
+        if (asrStatus) asrStatus.textContent = `ASR error: ${err.message}`;
+      } finally {
+        runAsrBtn.disabled = false;
+      }
+    };
+  }
+
   const audioUrl = segData.audio_url || '';
   const playerContainer = document.getElementById('audio-player');
   playerContainer.innerHTML = '';
+
+  if (isCollection) {
+    const controls = document.createElement('div');
+    controls.className = 'audio-meta';
+    controls.style.display = 'flex';
+    controls.style.flexDirection = 'column';
+    controls.style.gap = '8px';
+    controls.innerHTML = `
+      <div class="text-muted">Collection prompt</div>
+      <div>${escHtml(segData.prompt || 'No prompt')}</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-primary" id="btn-record-audio">Record audio</button>
+        <label class="btn btn-sm btn-ghost" style="display:inline-flex; align-items:center;">
+          <input type="file" id="collection-file-input" accept="audio/*" style="display:none" />
+          Upload audio
+        </label>
+      </div>
+      <div id="recording-status" class="text-muted">No clip recorded yet.</div>
+    `;
+    playerContainer.appendChild(controls);
+
+    const recordBtn = document.getElementById('btn-record-audio');
+    const fileInput = document.getElementById('collection-file-input');
+    recordBtn?.addEventListener('click', async () => {
+      if (collectionRecorder && collectionRecorder.state === 'recording') {
+        collectionRecorder.stop();
+        recordBtn.textContent = 'Recording...';
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      collectionChunks = [];
+      collectionAudioBlob = null;
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+      collectionRecorder = new MediaRecorder(stream, { mimeType });
+      collectionRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) collectionChunks.push(event.data);
+      };
+      collectionRecorder.onstop = () => {
+        collectionAudioBlob = new Blob(collectionChunks, { type: mimeType });
+        document.getElementById('recording-status').textContent = 'Clip ready to submit.';
+        recordBtn.textContent = 'Record audio';
+        stream.getTracks().forEach(track => track.stop());
+      };
+      collectionRecorder.start();
+      recordBtn.textContent = 'Stop recording';
+      document.getElementById('recording-status').textContent = 'Recording... Speak clearly and keep the prompt in mind.';
+    });
+
+    fileInput?.addEventListener('change', () => {
+      const file = fileInput.files?.[0];
+      if (file) {
+        collectionAudioBlob = file;
+        document.getElementById('recording-status').textContent = `Using uploaded file: ${file.name}`;
+      }
+    });
+  }
+
   if (audioUrl) {
     audioEl = document.createElement('audio');
     audioEl.controls = true;
@@ -180,7 +273,7 @@ function populateTask(task) {
       <span>Speaker: ${metadata.speaker_id || '—'}</span>
     `;
     playerContainer.appendChild(metaDiv);
-  } else {
+  } else if (!isCollection) {
     playerContainer.innerHTML = '<p class="text-muted">No audio URL available</p>';
   }
 
@@ -190,41 +283,63 @@ function populateTask(task) {
   document.getElementById('btn-skip-task').onclick = () => skipTask(task.id);
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
 async function submitAnnotation(taskId) {
   const corrected = document.getElementById('corrected-transcript').value.trim();
-  if (!corrected) {
+  if (!currentTask?.task_type || (currentTask.task_type !== 'collection' && !corrected)) {
     alert('Please enter a corrected transcript before submitting.');
     return;
   }
 
   const activeLabels = [...document.querySelectorAll('#label-buttons .label-btn.active')].map(b => b.dataset.value);
-
   const timeSpent = Date.now() - startTime;
-
   const btn = document.getElementById('btn-submit');
   btn.disabled = true;
   btn.textContent = 'Saving...';
 
   try {
-    await api.tasks.submit(taskId, {
-      transcript_corrected: corrected,
-      labels: activeLabels,
-      notes: document.getElementById('review-notes').value.trim(),
-      time_spent_ms: timeSpent,
-    });
+    if (currentTask?.task_type === 'collection') {
+      let audioData = null;
+      if (collectionAudioBlob) {
+        audioData = await blobToBase64(collectionAudioBlob);
+      }
+      await api.tasks.record(taskId, {
+        transcript: corrected,
+        notes: document.getElementById('review-notes').value.trim(),
+        audio_data: audioData,
+        audio_format: collectionAudioBlob?.type || 'audio/webm',
+        time_spent_ms: timeSpent,
+      });
+    } else {
+      await api.tasks.submit(taskId, {
+        transcript_corrected: corrected,
+        labels: activeLabels,
+        notes: document.getElementById('review-notes').value.trim(),
+        time_spent_ms: timeSpent,
+      });
+    }
+
     document.getElementById('review-status').textContent = '✓ Saved! Loading next task...';
-    document.getElementById('btn-submit').textContent = 'Submit Annotation';
+    document.getElementById('btn-submit').textContent = currentTask?.task_type === 'collection' ? 'Submit Recording' : 'Submit Annotation';
     document.getElementById('btn-submit').disabled = false;
 
     const projectId = currentTask?.project_id;
     if (projectId) {
       loadTask(projectId, null);
     } else {
-      window.location.hash = '#/teams';
+      window.location.hash = '#/label-studio';
     }
   } catch (err) {
     btn.disabled = false;
-    btn.textContent = 'Submit Annotation';
+    btn.textContent = currentTask?.task_type === 'collection' ? 'Submit Recording' : 'Submit Annotation';
     document.getElementById('review-status').textContent = `Error: ${err.message}`;
   }
 }

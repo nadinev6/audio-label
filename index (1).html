@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Audio Label</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,500&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet" />
+    <style>
+      :root {
+        --cream: #f3efe6;
+        --ink: #17150f;
+        --muted: #6c6558;
+        --line: #ddd4c1;
+        --teal: #2e6a5b;
+        --teal-dark: #204b40;
+        --card: #fbf9f4;
+      }
+
+      * { box-sizing: border-box; }
+
+      html, body {
+        margin: 0;
+        background: var(--cream);
+        color: var(--ink);
+        font-family: "Space Grotesk", sans-serif;
+      }
+
+      body { overflow-x: hidden; }
+
+      #app-shell { display: none; }
+
+      /* ---------- background texture ---------- */
+      .mesh-container {
+        position: fixed;
+        inset: 0;
+        z-index: 0;
+        overflow: hidden;
+        pointer-events: none;
+      }
+
+      .mesh-ball {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(90px);
+        opacity: 0.35;
+      }
+
+      .b1 { width: 42vw; height: 42vw; top: -10%; left: -8%; background: #cddfd7; }
+      .b2 { width: 34vw; height: 34vw; bottom: -12%; right: -6%; background: #e7d9bd; }
+      .b3 { width: 26vw; height: 26vw; top: 40%; left: 55%; background: #d7cdb2; opacity: 0.25; }
+
+      /* ---------- scroll stage ---------- */
+      #login-overlay { position: relative; z-index: 1; }
+
+      .scroll-stage {
+        position: relative;
+        height: 200vh;
+      }
+
+      .hero-stage {
+        position: sticky;
+        top: 0;
+        height: 100vh;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+      }
+
+      .hero-section {
+        width: min(720px, 86vw);
+        margin-left: clamp(32px, 8vw, 100px);
+      }
+
+      .hero-section h1 {
+        font-family: "Fraunces", serif;
+        font-weight: 600;
+        font-size: clamp(3rem, 9vw, 6.4rem);
+        line-height: 0.94;
+        letter-spacing: -0.01em;
+        margin: 0 0 28px;
+      }
+
+      .hero-sub {
+        font-size: clamp(1.15rem, 2vw, 1.4rem);
+        line-height: 1.55;
+        color: var(--muted);
+        max-width: 46ch;
+        margin: 0 0 36px;
+      }
+
+      .hero-cta {
+        font-family: "Space Grotesk", sans-serif;
+        font-size: 1.05rem;
+        font-weight: 500;
+        background: var(--ink);
+        color: var(--cream);
+        border: none;
+        border-radius: 999px;
+        padding: 18px 38px;
+        cursor: pointer;
+        transition: background 0.2s ease;
+      }
+
+      .hero-cta:hover { background: var(--teal-dark); }
+
+      .waveform {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 80px;
+        width: 100%;
+        height: 90px;
+        pointer-events: none;
+      }
+
+      .waveform path {
+        fill: none;
+        stroke: var(--teal);
+        stroke-width: 2;
+        opacity: 0.6;
+      }
+
+      /* ---------- login card panel ---------- */
+      #login-card {
+        position: absolute;
+        top: 100vh;
+        left: 0;
+        width: 100%;
+        min-height: 100vh;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--card);
+        border-top: 1px solid var(--line);
+        box-shadow: 0 -30px 60px rgba(23, 21, 15, 0.08);
+      }
+
+      .login-inner {
+        width: min(440px, 86vw);
+      }
+
+      #login-card h2 {
+        font-family: "Fraunces", serif;
+        font-weight: 500;
+        font-style: italic;
+        font-size: 2.5rem;
+        margin: 0 0 32px;
+      }
+
+      .input-group {
+        margin-bottom: 32px;
+        opacity: 0;
+        transform: translateY(16px);
+      }
+
+      .input-group label {
+        display: block;
+        font-size: 0.95rem;
+        color: var(--muted);
+        margin-bottom: 8px;
+      }
+
+      .input-group input {
+        width: 100%;
+        border: none;
+        border-bottom: 1px solid var(--line);
+        background: transparent;
+        padding: 14px 4px;
+        font-family: "Space Grotesk", sans-serif;
+        font-size: 1.15rem;
+        color: var(--ink);
+        outline: none;
+        transition: border-color 0.2s ease;
+      }
+
+      .input-group input:focus { border-color: var(--teal); }
+
+      #btn-signin {
+        width: 100%;
+        margin-top: 10px;
+        padding: 18px;
+        border: none;
+        border-radius: 999px;
+        background: var(--teal);
+        color: #fff;
+        font-family: "Space Grotesk", sans-serif;
+        font-size: 1.05rem;
+        font-weight: 500;
+        cursor: pointer;
+        opacity: 0;
+        transform: translateY(16px);
+        transition: background 0.2s ease;
+      }
+
+      #btn-signin:hover { background: var(--teal-dark); }
+
+      #login-error {
+        min-height: 20px;
+        margin-top: 14px;
+        font-size: 0.95rem;
+        color: #a13b2f;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .scroll-stage { height: auto; }
+        .hero-stage { position: relative; height: auto; padding: 96px 0; }
+        #login-card { position: relative; top: auto; }
+        .input-group, #btn-signin { opacity: 1; transform: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="mesh-container">
+      <div class="mesh-ball b1"></div>
+      <div class="mesh-ball b2"></div>
+      <div class="mesh-ball b3"></div>
+    </div>
+
+    <!-- Login overlay -->
+    <div id="login-overlay">
+      <div class="scroll-stage" id="scroll-stage">
+        <div class="hero-stage">
+          <div class="hero-section">
+            <h1>Audio<br />Label</h1>
+            <p class="hero-sub">Self-hosted, open-source audio annotation platform for low-resource languages and code-switched dialects.</p>
+            <button class="hero-cta" id="scroll-cta">Get started</button>
+          </div>
+          <svg class="waveform" viewBox="0 0 1200 90" preserveAspectRatio="none">
+            <path id="wave-path" d="M0,45 L40,45 L60,15 L80,75 L100,45 L140,45 L160,20 L180,70 L200,45 L240,45 L260,10 L280,80 L300,45 L340,45 L360,25 L380,65 L400,45 L440,45 L460,12 L480,78 L500,45 L540,45 L560,18 L580,72 L600,45 L640,45 L660,22 L680,68 L700,45 L740,45 L760,8 L780,82 L800,45 L840,45 L860,28 L880,62 L900,45 L940,45 L960,15 L980,75 L1000,45 L1040,45 L1060,20 L1080,70 L1100,45 L1140,45 L1160,25 L1180,65 L1200,45" />
+          </svg>
+        </div>
+
+        <div id="login-card">
+          <div class="login-inner">
+            <h2>Sign in</h2>
+            <form id="login-form" autocomplete="on" novalidate>
+              <div class="input-group">
+                <label for="login-email">Email</label>
+                <input id="login-email" type="email" name="email" autocomplete="email" required placeholder="email@example.com" />
+              </div>
+              <div class="input-group">
+                <label for="login-password">Password</label>
+                <input id="login-password" type="password" name="password" autocomplete="current-password" required placeholder="••••••••" />
+              </div>
+              <button id="btn-signin" type="submit">Sign in</button>
+              <div id="login-error"></div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- App shell (hidden until authenticated) -->
+    <div id="app-shell">
+      <div id="chrome">
+        <a href="#/label-studio" class="btn-nav">Label Studio</a>
+        <div id="task-meta"></div>
+        <div id="status"></div>
+        <button type="button" id="btn-signout">Sign out</button>
+      </div>
+      <div id="root"></div>
+    </div>
+
+    <div id="save-banner"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+    <script>
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      if (!reduceMotion && window.gsap && window.ScrollTrigger) {
+        gsap.registerPlugin(ScrollTrigger);
+
+        const wavePath = document.getElementById("wave-path");
+        const waveLength = wavePath.getTotalLength();
+        gsap.set(wavePath, { strokeDasharray: waveLength, strokeDashoffset: waveLength });
+
+        const tl = gsap.timeline({
+          scrollTrigger: {
+            trigger: "#scroll-stage",
+            start: "top top",
+            end: "bottom bottom",
+            scrub: 0.6,
+          },
+        });
+
+        tl.to(".hero-section", { yPercent: -14, scale: 0.94, ease: "none" }, 0)
+          .to(".hero-section h1", { opacity: 0.35, ease: "none" }, 0.35)
+          .to(".hero-sub, .hero-cta", { autoAlpha: 0, y: -12, ease: "none" }, 0.15)
+          .fromTo(wavePath, { strokeDashoffset: waveLength }, { strokeDashoffset: 0, ease: "none" }, 0)
+          .to("#login-card", { yPercent: -100, ease: "none" }, 0.3)
+          .to(".input-group", { opacity: 1, y: 0, stagger: 0.12, ease: "none" }, 0.72)
+          .to("#btn-signin", { opacity: 1, y: 0, ease: "none" }, 0.92);
+
+        gsap.utils.toArray(".mesh-ball").forEach((ball, i) => {
+          gsap.to(ball, {
+            yPercent: -10 - i * 6,
+            ease: "none",
+            scrollTrigger: {
+              trigger: "#scroll-stage",
+              start: "top top",
+              end: "bottom bottom",
+              scrub: 0.6,
+            },
+          });
+        });
+
+        document.getElementById("scroll-cta").addEventListener("click", () => {
+          window.scrollTo({ top: window.innerHeight, behavior: "smooth" });
+        });
+      } else {
+        document.getElementById("scroll-cta").addEventListener("click", () => {
+          document.getElementById("login-card").scrollIntoView({ behavior: "smooth" });
+        });
+      }
+    </script>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
