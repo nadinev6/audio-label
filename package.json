@@ -9,25 +9,28 @@
   },
   "description": "Multi-team audio labeling platform: Algolia-backed segment import, custom review UI, IAA/QA, Arweave export",
   "scripts": {
-    "dev": "vite",
+    "dev": "node server.js",
     "build": "vite build",
     "preview": "vite preview",
-    "server": "powershell -ExecutionPolicy Bypass -File run-server.ps1",
-    "typecheck": "tsc --noEmit"
+    "start": "NODE_ENV=production node server.js",
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@heartexlabs/label-studio": "1.4.0",
     "@supabase/supabase-js": "^2.103.1",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.0"
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "express": "^5.3.0",
+    "jszip": "^3.10.2",
+    "lucide-react": "^1.82.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2"
   },
   "devDependencies": {
-    "@types/react": "^18.3.18",
-    "@types/react-dom": "^18.3.5",
-    "@types/react-router-dom": "^5.3.3",
-    "@vitejs/plugin-react": "^4.3.2",
-    "typescript": "^5.7.2",
-    "vite": "^6.3.5",
-    "vite-plugin-svgr": "^4.3.1"
+    "vite": "^8.4.0"
   }
 }
