@@ -446,3 +446,315 @@ async function scanFreshAudioDir({ forceReprocessPending = false } = {}) {
     scanPromise = null;
   }
 }
+
+// ── HTTP Server & Routes ────────────────────────────────────────────────────
+
+const app = express();
+
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  next();
+});
+app.use(express.json({ limit: '25mb' }));
+
+function resolveAudioPath(audioUrl) {
+  if (!audioUrl) return null;
+  const clean = String(audioUrl).split('?', 1)[0].split('#', 1)[0].replace(/^\/+/, '');
+  const target = path.resolve(resolveAudioDir(), clean);
+  const root = resolveAudioDir();
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  if (!target.startsWith(prefix) && target !== root) return null;
+  return target;
+}
+
+function buildPipelineConfig() {
+  return {
+    freshAudioDir: pipelineConfig.freshAudioDir,
+    hfEndpointUrl: pipelineConfig.hfEndpointUrl,
+    hfHasToken: Boolean(pipelineConfig.hfApiToken),
+    hfLanguage: pipelineConfig.hfLanguage,
+    hfPrompt: pipelineConfig.hfPrompt,
+    hfUseMockFallback: pipelineConfig.hfUseMockFallback,
+    mcpUrl: pipelineConfig.mcpUrl,
+    mcpConnected: pipelineConfig.mcpConnected,
+    activeCleaner: pipelineConfig.mcpConnected ? 'mcp' : 'builtin',
+  };
+}
+
+function buildWorkspace() {
+  const taskList = taskOrder.map((id) => tasks.get(id)).filter(Boolean);
+  const stats = {
+    total: taskList.length,
+    pending: taskList.filter((t) => t.status === 'pending').length,
+    skipped: taskList.filter((t) => t.status === 'skipped').length,
+    completed: taskList.filter((t) => t.status === 'completed').length,
+  };
+  return {
+    project: projects[0],
+    tasks: taskList,
+    stats,
+    datasetRows: Array.from(datasetRows.values()),
+    pipelineConfig: buildPipelineConfig(),
+  };
+}
+
+app.get('/audio/:path(*)', (req, res) => {
+  const requested = req.params.path || '';
+  if (requested.includes('..')) {
+    return res.status(400).json({ detail: 'Invalid audio path' });
+  }
+  const filePath = path.resolve(resolveAudioDir(), requested);
+  const root = resolveAudioDir();
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  if (!filePath.startsWith(prefix) && filePath !== root) {
+    return res.status(400).json({ detail: 'Invalid audio path' });
+  }
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ detail: 'Audio file not found' });
+  }
+  res.sendFile(filePath);
+});
+
+app.get('/api/workspace', (_req, res) => {
+  res.json(buildWorkspace());
+});
+
+app.get('/api/tasks', (_req, res) => {
+  const taskList = taskOrder.map((id) => tasks.get(id)).filter(Boolean);
+  res.json({ tasks: taskList, total: taskList.length });
+});
+
+app.post('/api/pipeline/scan', async (req, res) => {
+  try {
+    const { forceReprocessPending } = req.body || {};
+    const result = await scanFreshAudioDir({ forceReprocessPending: Boolean(forceReprocessPending) });
+    res.json({ ...buildWorkspace(), scanResult: { scanned: result.scanned, added: result.added, error: undefined } });
+  } catch (err) {
+    res.status(500).json({
+      ...buildWorkspace(),
+      scanResult: { scanned: 0, added: 0, error: err instanceof Error ? err.message : 'Scan failed' },
+    });
+  }
+});
+
+app.post('/api/pipeline/config', async (req, res) => {
+  try {
+    const payload = req.body || {};
+    pipelineConfig.freshAudioDir = String(payload.freshAudioDir || pipelineConfig.freshAudioDir);
+    pipelineConfig.hfEndpointUrl = String(payload.hfEndpointUrl || pipelineConfig.hfEndpointUrl);
+    if (payload.hfApiToken !== undefined) pipelineConfig.hfApiToken = String(payload.hfApiToken);
+    pipelineConfig.hfLanguage = String(payload.hfLanguage || pipelineConfig.hfLanguage);
+    pipelineConfig.hfPrompt = String(payload.hfPrompt || pipelineConfig.hfPrompt);
+    pipelineConfig.hfUseMockFallback = Boolean(payload.hfUseMockFallback);
+    pipelineConfig.mcpUrl = String(payload.mcpUrl || '');
+    pipelineConfig.mcpAuthToken = String(payload.mcpAuthToken || '');
+    pipelineConfig.mcpConnected = Boolean(payload.mcpConnected);
+    const result = await scanFreshAudioDir({ forceReprocessPending: true });
+    res.json({ ...buildWorkspace(), scanResult: { scanned: result.scanned, added: result.added, error: undefined } });
+  } catch (err) {
+    res.status(500).json({
+      ...buildWorkspace(),
+      scanResult: { scanned: 0, added: 0, error: err instanceof Error ? err.message : 'Config update failed' },
+    });
+  }
+});
+
+app.post('/api/pipeline/test-mcp', async (req, res) => {
+  const { mcpUrl, mcpAuthToken } = req.body || {};
+  if (!mcpUrl || !String(mcpUrl).trim()) {
+    return res.status(400).json({ ok: false, detail: 'MCP URL is required' });
+  }
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    const headers = { 'Content-Type': 'application/json' };
+    if (String(mcpAuthToken || '').trim()) headers.Authorization = `Bearer ${String(mcpAuthToken).trim()}`;
+    const resp = await fetch(String(mcpUrl).trim(), {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        method: 'tools/call',
+        params: { name: 'audio_clean_and_enrich', arguments: { file_name: '__probe__', file_path: '__probe__.wav', sample_rate: 16000, channels: 1 } },
+      }),
+    });
+    clearTimeout(timeout);
+    if (resp.ok) {
+      return res.json({ ok: true, detail: 'MCP server reachable' });
+    }
+    return res.json({ ok: false, detail: `MCP responded ${resp.status}` });
+  } catch (err) {
+    return res.json({ ok: false, detail: err instanceof Error ? err.message : 'MCP test failed' });
+  }
+});
+
+app.post('/api/annotations', (req, res) => {
+  const { task_id, annotation, meta } = req.body || {};
+  if (!task_id) return res.status(400).json({ detail: 'task_id is required' });
+  const row = {
+    task_id,
+    annotation: annotation || {},
+    meta: meta || {},
+    submitted_at: nowIso(),
+    export_version: 1,
+  };
+  try {
+    fs.mkdirSync(path.join(resolveAudioDir(), '..', 'data'), { recursive: true });
+    fs.appendFileSync(path.join(resolveAudioDir(), '..', 'data', 'annotations.jsonl'), JSON.stringify(row) + '\n', 'utf8');
+  } catch {
+    // best-effort persistence; keep going
+  }
+  const ds = datasetRows.get(task_id);
+  if (ds) {
+    datasetRows.set(task_id, { ...ds, reviewer: (meta && meta.reviewer) || ds.reviewer, updated_at: nowIso() });
+  } else {
+    const task = tasks.get(task_id);
+    datasetRows.set(task_id, {
+      task_id,
+      task_number: task?.task_number ?? 0,
+      audio_path: task?.audio_path ?? '',
+      filename: task?.filename ?? '',
+      start_time: task?.start_time ?? 0,
+      end_time: task?.end_time ?? 0,
+      raw_asr_text: task?.raw_asr_text ?? '',
+      verified_transcription: task?.verified_transcription ?? '',
+      reviewer: (meta && meta.reviewer) || '',
+      updated_at: nowIso(),
+    });
+  }
+  res.json(buildWorkspace());
+});
+
+function mutateTask(id, patch) {
+  const task = tasks.get(id);
+  if (!task) return null;
+  Object.assign(task, patch, { updated_at: nowIso() });
+  return task;
+}
+
+app.post('/api/tasks/:id/submit', (req, res) => {
+  const { id } = req.params;
+  const { verified_transcription, metadata_tags, reviewer } = req.body || {};
+  const task = mutateTask(id, {
+    status: 'completed',
+    verified_transcription: verified_transcription != null ? verified_transcription : tasks.get(id)?.verified_transcription,
+    metadata_tags: Array.isArray(metadata_tags) ? metadata_tags : tasks.get(id)?.metadata_tags,
+    reviewer: reviewer ?? null,
+  });
+  if (!task) return res.status(404).json({ detail: 'Task not found' });
+  res.json(buildWorkspace());
+});
+
+app.post('/api/tasks/:id/skip', (req, res) => {
+  const { id } = req.params;
+  const task = mutateTask(id, { status: 'skipped' });
+  if (!task) return res.status(404).json({ detail: 'Task not found' });
+  res.json(buildWorkspace());
+});
+
+app.post('/api/tasks/:id/requeue', (req, res) => {
+  const { id } = req.params;
+  const task = mutateTask(id, { status: 'pending' });
+  if (!task) return res.status(404).json({ detail: 'Task not found' });
+  res.json(buildWorkspace());
+});
+
+app.post('/api/tasks/:id/rerun-asr', async (req, res) => {
+  const { id } = req.params;
+  const task = tasks.get(id);
+  if (!task) return res.status(404).json({ detail: 'Task not found' });
+  const fullPath = resolveAudioPath(task.audio_path);
+  if (!fullPath || !fs.existsSync(fullPath)) {
+    return res.status(404).json({ detail: 'Audio file not found for rerun' });
+  }
+  try {
+    const asrRes = await runBackendAsr(fullPath);
+    Object.assign(task, {
+      raw_asr_text: asrRes.text,
+      asr_source: asrRes.source,
+      asr_confidence: asrRes.confidence,
+      verified_transcription: task.verified_transcription || asrRes.text,
+      updated_at: nowIso(),
+    });
+  } catch (err) {
+    return res.status(500).json({ detail: err instanceof Error ? err.message : 'ASR rerun failed' });
+  }
+  res.json(buildWorkspace());
+});
+
+app.get('/api/export.csv', (_req, res) => {
+  const rows = Array.from(datasetRows.values()).filter((r) => {
+    const t = tasks.get(r.task_id);
+    return t ? t.status === 'completed' : true;
+  });
+  const headers = ['task_id','task_number','filename','audio_path','start_time','end_time','duration','cleaner_method','enrichment_metadata','metadata_tags','raw_asr_text','verified_transcription','asr_source','asr_confidence','reviewer','created_at','updated_at'];
+  const esc = (v) => String(v ?? '').replace(/"/g, '""');
+  const lines = [headers.join(',')];
+  for (const r of rows) {
+    const t = tasks.get(r.task_id);
+    const row = [
+      r.task_id,
+      r.task_number,
+      r.filename,
+      r.audio_path,
+      r.start_time,
+      r.end_time,
+      r.duration,
+      t?.cleaner_method ?? '',
+      esc(JSON.stringify(t?.enrichment_metadata ?? {})),
+      esc(JSON.stringify(t?.metadata_tags ?? [])),
+      esc(r.raw_asr_text),
+      esc(r.verified_transcription),
+      t?.asr_source ?? '',
+      t?.asr_confidence ?? '',
+      r.reviewer ?? '',
+      t?.created_at ?? '',
+      t?.updated_at ?? '',
+    ].map((v) => `"${esc(v)}"`);
+    lines.push(row.join(','));
+  }
+  const csv = lines.join('\n');
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', 'attachment; filename="audio_label_dataset.csv"');
+  res.send(csv);
+});
+
+app.post('/api/export/new-csv', (req, res) => {
+  const { filename = 'audio_label_dataset.csv', currentTask } = req.body || {};
+  const rows = Array.from(datasetRows.values());
+  const headers = ['task_id','task_number','filename','audio_path','start_time','end_time','duration','cleaner_method','enrichment_metadata','metadata_tags','raw_asr_text','verified_transcription','asr_source','asr_confidence','reviewer','created_at','updated_at'];
+  const esc = (v) => String(v ?? '').replace(/"/g, '""');
+  const lines = [headers.join(',')];
+  for (const r of rows) {
+    const t = tasks.get(r.task_id);
+    const row = [
+      r.task_id, r.task_number, r.filename, r.audio_path, r.start_time, r.end_time, r.duration,
+      t?.cleaner_method ?? '', esc(JSON.stringify(t?.enrichment_metadata ?? {})),
+      esc(JSON.stringify(t?.metadata_tags ?? [])), esc(r.raw_asr_text), esc(r.verified_transcription),
+      t?.asr_source ?? '', t?.asr_confidence ?? '', r.reviewer ?? '', t?.created_at ?? '', t?.updated_at ?? '',
+    ].map((v) => `"${esc(v)}"`);
+    lines.push(row.join(','));
+  }
+  const csv = lines.join('\n');
+  try {
+    const outDir = path.join(resolveAudioDir(), '..', 'data');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, filename), csv, 'utf8');
+  } catch {
+    // best-effort
+  }
+  res.json({ ok: true, filename, savedPath: path.join('data', filename), rowCount: rows.length, csv });
+});
+
+app.get('/api/export.jsonl', (_req, res) => {
+  const filePath = path.join(resolveAudioDir(), '..', 'data', 'annotations.jsonl');
+  if (!fs.existsSync(filePath)) return res.status(404).json({ detail: 'No annotations yet' });
+  res.setHeader('Content-Type', 'application/x-ndjson');
+  res.setHeader('Content-Disposition', 'attachment; filename="annotations.jsonl"');
+  res.sendFile(filePath);
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`audio-label server listening on http://${HOST}:${PORT}`);
+});
