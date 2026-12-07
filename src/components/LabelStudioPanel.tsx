@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Cpu, RefreshCw, SkipForward, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, RefreshCw, SkipForward, Sparkles, Wand2 } from 'lucide-react';
 import LabelStudioPkg from '@heartexlabs/label-studio/build/static/js/main.js';
 import { formatMmSs } from '../lib/waveform';
 import type { AudioTask, LabelStudioResultItem, LabelStudioTask } from '../types';
+import { validateSegment, type SegmentFlags, type ValidationResult } from '../lib/transcriptValidator';
 
 interface LabelStudioPanelProps {
   task: AudioTask;
@@ -64,6 +65,16 @@ ${labelXml}
   <Header value="ASR Hypothesis &amp; Verified Transcription"/>
   <TextArea name="transcription" toName="audio" editable="true" perRegion="false" required="true" rows="4" placeholder="Edit or verify the ASR transcription..."/>
 </View>`;
+}
+
+function deriveSegmentFlags(task: AudioTask): SegmentFlags {
+  const tags = task.metadata_tags || [];
+  return {
+    backgroundNoise: tags.includes('Background Noise'),
+    otherPerson: false,
+    sideSpeech: tags.includes('Overlapping Speech'),
+    cutOff: false,
+  };
 }
 
 export function buildLabelStudioTask(task: AudioTask): LabelStudioTask {
@@ -135,6 +146,34 @@ export function LabelStudioPanel({
   const [draftTranscript, setDraftTranscript] = useState<string>(
     task.verified_transcription || task.raw_asr_text || ''
   );
+
+  const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
+
+  const runTranscriptValidation = (text: string): ValidationResult => {
+    const taskResult = validateSegment({
+      text,
+      rawAsrDraft: task.raw_asr_text,
+      languageCodes: ['en-US'],
+      flags: deriveSegmentFlags(task),
+    });
+    setValidationResult(taskResult);
+    return taskResult;
+  };
+
+  const handleApplyAutoFix = () => {
+    if (!validationResult?.autoFixedText) return;
+    const textarea = containerRef.current?.querySelector('textarea') as HTMLTextAreaElement | null;
+    if (textarea) {
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      valueSetter?.call(textarea, validationResult.autoFixedText);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    setDraftTranscript(validationResult.autoFixedText);
+    setValidationResult(null);
+  };
 
   useEffect(() => {
     latestTaskRef.current = task;
@@ -214,6 +253,10 @@ export function LabelStudioPanel({
             ? annotation.serializeAnnotation()
             : [];
         const liveText = readCurrentTranscript();
+        const result = runTranscriptValidation(liveText);
+        if (!result.isValid) {
+          return;
+        }
         await latestSubmitRef.current(
           latestTaskRef.current,
           {
@@ -278,6 +321,10 @@ export function LabelStudioPanel({
 
   const handleHeaderApprove = async () => {
     const liveText = readCurrentTranscript().trim() || task.raw_asr_text;
+    const result = runTranscriptValidation(liveText);
+    if (!result.isValid) {
+      return;
+    }
     await onSubmitAnnotation(
       task,
       {
@@ -373,6 +420,49 @@ export function LabelStudioPanel({
           </button>
         </div>
       </div>
+
+      {/* Validation Results */}
+      {validationResult && (
+        <div className="rounded-2xl border border-border bg-card p-3 text-xs gap-2">
+          {validationResult.errors.length > 0 && (
+            <div className="flex flex-wrap items-start gap-2 text-destructive">
+              <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-[200px]">
+                <div className="font-medium mb-1">Validation errors (fix to submit):</div>
+                <ul className="list-disc list-inside space-y-0.5">
+                  {validationResult.errors.map((e, i) => (
+                    <li key={i}>{e.message}</li>
+                  ))}
+                </ul>
+              </div>
+              {validationResult.autoFixedText && (
+                <button
+                  type="button"
+                  onClick={handleApplyAutoFix}
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20 transition"
+                  title="Apply deterministic fixes (spacing, spellings)"
+                >
+                  <Wand2 className="h-3 w-3" />
+                  Auto-fix
+                </button>
+              )}
+            </div>
+          )}
+          {validationResult.warnings.length > 0 && (
+            <div className="flex flex-wrap items-start gap-2 text-amber-600">
+              <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+              <div>
+                <div className="font-medium mb-1">Warnings:</div>
+                <ul className="list-disc list-inside space-y-0.5">
+                  {validationResult.warnings.map((e, i) => (
+                    <li key={i}>{e.message}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Embedded @heartexlabs/label-studio@1.4.0 Mount Container */}
       <div

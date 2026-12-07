@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, Info, RefreshCw, SkipForward, X } from 'lucide-react';
+import { AlgoliaQaInspector } from './components/AlgoliaQaInspector';
 import { DatasetDrawer } from './components/DatasetDrawer';
 import { LabelStudioPanel } from './components/LabelStudioPanel';
+import { LoginPage } from './components/LoginPage';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
-import { TopBar } from './components/TopBar';
+import { TopBar, type AppView } from './components/TopBar';
+import { VoiceArtistPortal } from './components/VoiceArtistPortal';
+import { useAuth } from './contexts/AuthContext';
 import { loadThemePreference, persistThemePreference, reviewApi } from './lib/api';
+import { cloudApi } from './lib/cloudApi';
 import type {
   AudioTask,
   DatasetRow,
@@ -18,12 +23,17 @@ import type {
 } from './types';
 
 export function App() {
+  const { user, profile, loading: authLoading, isCloud, signOut } = useAuth();
+
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadThemePreference());
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
+  const [activeView, setActiveView] = useState<AppView>('review');
 
   const [project, setProject] = useState<ProjectRecord | null>(null);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [tasks, setTasks] = useState<AudioTask[]>([]);
   const [stats, setStats] = useState<WorkspaceStats>({
     total: 0,
@@ -47,6 +57,12 @@ export function App() {
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   useEffect(() => {
+    if (profile?.role === 'voice_artist') {
+      setActiveView('voice');
+    }
+  }, [profile?.role]);
+
+  useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
       root.classList.add('dark');
@@ -66,6 +82,11 @@ export function App() {
 
   const applyWorkspace = useCallback((data: WorkspaceResponse, preferredTaskId?: string | null) => {
     setProject(data.project);
+    if (Array.isArray(data.projects) && data.projects.length > 0) {
+      setProjects(data.projects);
+    } else if (data.project) {
+      setProjects([data.project]);
+    }
     setTasks(data.tasks);
     setStats(data.stats);
     setDatasetRows(data.datasetRows);
@@ -85,21 +106,31 @@ export function App() {
   }, []);
 
   const fetchInitialWorkspace = useCallback(async () => {
+    if (isCloud && (!user || !profile)) {
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setLoadError(null);
     try {
-      const data = await reviewApi.getWorkspace();
+      const data =
+        isCloud && profile
+          ? await cloudApi.getWorkspace(profile, selectedProjectId)
+          : await reviewApi.getWorkspace();
       applyWorkspace(data);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to connect to review backend');
     } finally {
       setLoading(false);
     }
-  }, [applyWorkspace]);
+  }, [applyWorkspace, isCloud, user, profile, selectedProjectId]);
 
   useEffect(() => {
-    fetchInitialWorkspace();
-  }, [fetchInitialWorkspace]);
+    if (!authLoading) {
+      void fetchInitialWorkspace();
+    }
+  }, [authLoading, fetchInitialWorkspace]);
 
   const activeTask = useMemo(
     () => tasks.find((t) => t.id === activeTaskId) || null,
@@ -127,17 +158,19 @@ export function App() {
     ) => {
       setIsSubmitting(true);
       try {
-        const res = await reviewApi.submitAnnotation({
-          task_id: task.id,
-          annotation: annotationPayload,
-          meta: {
-            ...meta,
-            reviewer: 'annotator',
-          },
-        });
-        const nextId = meta.is_update
-          ? task.id
-          : pickNextTaskId(res.tasks, task.id);
+        const res =
+          isCloud && profile
+            ? await cloudApi.submitAnnotation(profile, task, annotationPayload, meta)
+            : await reviewApi.submitAnnotation({
+                task_id: task.id,
+                annotation: annotationPayload,
+                meta: {
+                  ...meta,
+                  reviewer: profile?.display_name || 'annotator',
+                },
+              });
+
+        const nextId = meta.is_update ? task.id : pickNextTaskId(res.tasks, task.id);
         applyWorkspace(res, nextId);
         if (!nextId && res.stats.pending === 0) {
           setStatusFilter('completed');
@@ -148,10 +181,10 @@ export function App() {
             ? `Task #${task.task_number} annotation updated`
             : `Task #${task.task_number} verified & saved`,
           detail: meta.is_update
-            ? 'Updated data/annotations.jsonl and verified_dataset.csv.'
+            ? 'Updated verified annotation.'
             : nextId
-            ? 'Loaded next 30-second clip in Label Studio.'
-            : 'All pending tasks in queue are complete!',
+            ? 'Claimed next 30-second clip in Label Studio.'
+            : 'All pending tasks in your queue are complete!',
         });
       } catch (err) {
         pushToast({
@@ -163,20 +196,23 @@ export function App() {
         setIsSubmitting(false);
       }
     },
-    [applyWorkspace, pushToast]
+    [applyWorkspace, isCloud, profile, project?.id, pushToast]
   );
 
   const handleSkipTask = useCallback(
     async (task: AudioTask) => {
       setIsSubmitting(true);
       try {
-        const res = await reviewApi.skipTask(task.id);
+        const res =
+          isCloud && profile
+            ? await cloudApi.skipTask(profile, task.id, '', project?.id)
+            : await reviewApi.skipTask(task.id);
         const nextId = pickNextTaskId(res.tasks, task.id);
         applyWorkspace(res, nextId);
         pushToast({
           tone: 'info',
           title: `Task #${task.task_number} skipped`,
-          detail: 'Moved to Skipped queue.',
+          detail: isCloud ? 'Released lease and claimed next available clip.' : 'Moved to Skipped queue.',
         });
       } catch (err) {
         pushToast({
@@ -188,11 +224,19 @@ export function App() {
         setIsSubmitting(false);
       }
     },
-    [applyWorkspace, pushToast]
+    [applyWorkspace, isCloud, profile, project?.id, pushToast]
   );
 
   const handleRerunAsr = useCallback(
     async (taskId: string) => {
+      if (isCloud) {
+        pushToast({
+          tone: 'info',
+          title: 'Offline ASR Mode',
+          detail: 'Draft ASR is generated offline via Dataset scripts to keep cloud hosting at $0/mo.',
+        });
+        return;
+      }
       setIsRerunningAsr(true);
       try {
         const res = await reviewApi.rerunAsr(taskId);
@@ -214,42 +258,14 @@ export function App() {
         setIsRerunningAsr(false);
       }
     },
-    [applyWorkspace, pushToast]
-  );
-
-  const handleSaveToNewCsv = useCallback(
-    async (task: AudioTask, correctedText: string) => {
-      setIsSavingCsv(true);
-      try {
-        const res = await reviewApi.saveToNewCsv({
-          currentTask: {
-            task_id: task.id,
-            corrected_text: correctedText,
-            tags: task.metadata_tags,
-          },
-        });
-        applyWorkspace(res, task.id);
-        pushToast({
-          tone: 'success',
-          title: `Saved corrected script to ${res.filename}`,
-          detail: `Created ${res.savedPath} (${res.rowCount} ${
-            res.rowCount === 1 ? 'row' : 'rows'
-          }) and downloaded CSV.`,
-        });
-      } catch (err) {
-        pushToast({
-          tone: 'error',
-          title: 'Failed to save new CSV file',
-          detail: err instanceof Error ? err.message : 'Unknown error',
-        });
-      } finally {
-        setIsSavingCsv(false);
-      }
-    },
-    [applyWorkspace, pushToast]
+    [applyWorkspace, isCloud, pushToast]
   );
 
   const handleRescanDir = useCallback(async () => {
+    if (isCloud) {
+      await fetchInitialWorkspace();
+      return;
+    }
     setIsScanning(true);
     try {
       const res = await reviewApi.scanFolder(false);
@@ -279,7 +295,7 @@ export function App() {
     } finally {
       setIsScanning(false);
     }
-  }, [applyWorkspace, pushToast]);
+  }, [applyWorkspace, fetchInitialWorkspace, isCloud, pushToast]);
 
   async function handleSaveConfig(payload: {
     freshAudioDir: string;
@@ -320,33 +336,108 @@ export function App() {
     if (found) {
       setStatusFilter(found.status);
       setActiveTaskId(found.id);
+      setActiveView('review');
     }
   }
 
-  function handleExportCsv() {
+  const handleInspectByObjectId = useCallback(
+    async (objectId: string) => {
+      const existing = tasks.find((t) => t.object_id === objectId || t.id === objectId);
+      if (existing) {
+        setStatusFilter(existing.status);
+        setActiveTaskId(existing.id);
+        setActiveView('review');
+        return;
+      }
+      if (!isCloud) {
+        pushToast({ tone: 'warning', title: 'Task not in local queue', detail: objectId });
+        return;
+      }
+      try {
+        const fetched = await cloudApi.fetchTaskByObjectIdOrId(objectId);
+        if (!fetched) {
+          pushToast({
+            tone: 'warning',
+            title: 'Task not yet seeded in Supabase',
+            detail: `Algolia record ${objectId} has not been imported into the active project.`,
+          });
+          return;
+        }
+        setTasks((prev) => [fetched, ...prev.filter((t) => t.id !== fetched.id)]);
+        setStatusFilter(fetched.status);
+        setActiveTaskId(fetched.id);
+        setActiveView('review');
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: 'Failed to load task',
+          detail: err instanceof Error ? err.message : 'Unknown error',
+        });
+      }
+    },
+    [isCloud, pushToast, tasks]
+  );
+
+  async function handleExportCsv() {
     if (stats.completed === 0) return;
-    reviewApi.downloadDatasetCsv();
-    pushToast({
-      tone: 'success',
-      title: `Exported ${stats.completed} verified annotations`,
-      detail: 'Downloaded audio_label_verified_dataset.csv',
-    });
+    try {
+      if (isCloud) {
+        await cloudApi.exportVerifiedCsv();
+      } else {
+        reviewApi.downloadDatasetCsv();
+      }
+      pushToast({
+        tone: 'success',
+        title: `Exported ${stats.completed} verified annotations`,
+        detail: 'Downloaded audio_label_verified_dataset.csv',
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'CSV export failed',
+        detail: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
   }
 
-  function handleExportJsonl() {
+  async function handleExportJsonl() {
     if (stats.completed === 0) return;
-    reviewApi.downloadAnnotationsJsonl();
-    pushToast({
-      tone: 'success',
-      title: `Exported ${stats.completed} Label Studio annotations`,
-      detail: 'Downloaded annotations.jsonl',
-    });
+    try {
+      if (isCloud) {
+        await cloudApi.exportAnnotationsJsonl();
+      } else {
+        reviewApi.downloadAnnotationsJsonl();
+      }
+      pushToast({
+        tone: 'success',
+        title: `Exported ${stats.completed} annotations`,
+        detail: 'Downloaded annotations.jsonl',
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'JSONL export failed',
+        detail: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  }
+
+  if (authLoading) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-background text-sm text-muted-foreground">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (isCloud && !user) {
+    return <LoginPage />;
   }
 
   if (loading) {
     return (
       <div className="h-screen flex items-center justify-center bg-background text-sm text-muted-foreground">
-        Loading review queue from {pipelineConfig?.freshAudioDir || 'FRESH_AUDIO_DIR'}...
+        Loading workspace...
       </div>
     );
   }
@@ -361,7 +452,7 @@ export function App() {
           <p className="text-xs text-muted-foreground">{loadError}</p>
           <button
             type="button"
-            onClick={fetchInitialWorkspace}
+            onClick={() => void fetchInitialWorkspace()}
             className="clay-btn-primary px-5 py-2.5 text-xs font-semibold cursor-pointer"
           >
             Retry Connection
@@ -371,117 +462,155 @@ export function App() {
     );
   }
 
+  const isStaff = !profile || profile.role === 'admin' || profile.role === 'qa';
+
   return (
     <div className="h-screen flex flex-col overflow-hidden bg-background text-foreground">
       <TopBar
         projectName={project?.name || 'Audio Review'}
+        projects={projects}
+        activeProjectId={selectedProjectId || project?.id || null}
+        onSelectProject={(id) => {
+          setSelectedProjectId(id);
+          setActiveTaskId(null);
+        }}
         activeTask={activeTask}
         stats={stats}
         pipelineConfig={pipelineConfig}
         theme={theme}
         sidebarCollapsed={sidebarCollapsed}
         isScanning={isScanning}
+        isCloud={isCloud}
+        profile={profile}
+        activeView={activeView}
+        onChangeView={setActiveView}
         onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onRescanDir={handleRescanDir}
+        onRescanDir={() => void handleRescanDir()}
         onOpenSettings={() => setSettingsOpen(true)}
-        onExportCsv={handleExportCsv}
-        onExportJsonl={handleExportJsonl}
+        onExportCsv={() => void handleExportCsv()}
+        onExportJsonl={() => void handleExportJsonl()}
+        onSignOut={() => void signOut()}
       />
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        <Sidebar
-          collapsed={sidebarCollapsed}
-          tasks={tasks}
-          activeTaskId={activeTaskId}
-          statusFilter={statusFilter}
-          stats={stats}
-          freshAudioDir={pipelineConfig?.freshAudioDir || './fresh_audio'}
-          isScanning={isScanning}
-          onChangeFilter={handleChangeFilter}
-          onSelectTask={setActiveTaskId}
-          onRescanDir={handleRescanDir}
-          onCloseMobile={() => setSidebarCollapsed(true)}
-        />
+      {activeView === 'voice' && profile ? (
+        <div className="flex-1 flex min-h-0 overflow-y-auto">
+          <VoiceArtistPortal profile={profile} onNotify={pushToast} />
+        </div>
+      ) : activeView === 'qa' && isStaff ? (
+        <div className="flex-1 flex min-h-0 overflow-y-auto">
+          <AlgoliaQaInspector
+            projectId={project?.id}
+            onInspectTaskByObjectId={handleInspectByObjectId}
+            onNotify={pushToast}
+          />
+        </div>
+      ) : (
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          <Sidebar
+            collapsed={sidebarCollapsed}
+            tasks={tasks}
+            activeTaskId={activeTaskId}
+            statusFilter={statusFilter}
+            stats={stats}
+            freshAudioDir={pipelineConfig?.freshAudioDir || './fresh_audio'}
+            isScanning={isScanning}
+            canScan={!isCloud && isStaff}
+            onChangeFilter={handleChangeFilter}
+            onSelectTask={setActiveTaskId}
+            onRescanDir={() => void handleRescanDir()}
+            onCloseMobile={() => setSidebarCollapsed(true)}
+          />
 
-        {/* Main Embedded Label Studio Workspace */}
-        <main className={`flex-1 flex flex-col min-w-0 p-3 sm:p-4 pt-2 ${sidebarCollapsed ? '' : 'lg:pl-1'} overflow-hidden`}>
-          <div className="flex-1 flex flex-col min-h-0 overflow-y-auto pr-0.5 sm:pr-1">
-            {activeTask ? (
-              <div className="max-w-[1220px] w-full mx-auto pb-4">
-                <LabelStudioPanel
-                  task={activeTask}
-                  isSubmitting={isSubmitting}
-                  isRerunningAsr={isRerunningAsr}
-                  onSubmitAnnotation={handleSubmitAnnotation}
-                  onSkipTask={handleSkipTask}
-                  onRerunAsr={handleRerunAsr}
-                />
-              </div>
-            ) : (
-              <div className="flex-1 flex items-center justify-center p-6">
-                <div className="clay-card max-w-lg w-full text-center p-10 space-y-5">
-                  <div className="w-16 h-16 rounded-[20px] bg-primary text-primary-foreground flex items-center justify-center mx-auto shadow-[var(--clay-shadow-primary)]">
-                    <CheckCircle2 className="w-8 h-8" />
-                  </div>
+          {/* Main Embedded Label Studio Workspace */}
+          <main
+            className={`flex-1 flex flex-col min-w-0 p-3 sm:p-4 pt-2 ${
+              sidebarCollapsed ? '' : 'lg:pl-1'
+            } overflow-hidden`}
+          >
+            <div className="flex-1 flex flex-col min-h-0 overflow-y-auto pr-0.5 sm:pr-1">
+              {activeTask ? (
+                <div className="max-w-[1220px] w-full mx-auto pb-4">
+                  <LabelStudioPanel
+                    task={activeTask}
+                    isSubmitting={isSubmitting}
+                    isRerunningAsr={isRerunningAsr}
+                    onSubmitAnnotation={handleSubmitAnnotation}
+                    onSkipTask={handleSkipTask}
+                    onRerunAsr={handleRerunAsr}
+                  />
+                </div>
+              ) : (
+                <div className="flex-1 flex items-center justify-center p-6">
+                  <div className="clay-card max-w-lg w-full text-center p-10 space-y-5">
+                    <div className="w-16 h-16 rounded-[20px] bg-primary text-primary-foreground flex items-center justify-center mx-auto shadow-[var(--clay-shadow-primary)]">
+                      <CheckCircle2 className="w-8 h-8" />
+                    </div>
 
-                  <div>
-                    <h1 className="font-display text-2xl font-bold tracking-tight text-foreground">
-                      Queue Complete
-                    </h1>
-                    <p className="text-sm text-muted-foreground mt-2 leading-relaxed">
-                      All <span className="font-mono font-semibold text-foreground">{stats.total}</span>{' '}
-                      clips in <span className="font-mono text-foreground">{pipelineConfig?.freshAudioDir}</span>{' '}
-                      have been processed ({stats.completed} completed, {stats.skipped} skipped).
-                    </p>
-                  </div>
+                    <div>
+                      <h1 className="font-display text-2xl font-bold tracking-tight text-foreground">
+                        Queue Complete
+                      </h1>
+                      <p className="text-sm text-muted-foreground mt-2 leading-relaxed">
+                        All available clips in{' '}
+                        <span className="font-mono text-foreground">{project?.name}</span> have been
+                        processed ({stats.completed} completed, {stats.skipped} skipped).
+                      </p>
+                    </div>
 
-                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                    {stats.skipped > 0 && (
+                    <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                      {stats.skipped > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleChangeFilter('skipped')}
+                          className="clay-btn-secondary inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold cursor-pointer"
+                        >
+                          <SkipForward className="w-4 h-4 text-accent" />
+                          <span>Review Skipped ({stats.skipped})</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => handleChangeFilter('skipped')}
+                        onClick={() => void handleRescanDir()}
+                        disabled={isScanning}
                         className="clay-btn-secondary inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold cursor-pointer"
                       >
-                        <SkipForward className="w-4 h-4 text-accent" />
-                        <span>Review Skipped ({stats.skipped})</span>
+                        <RefreshCw
+                          className={`w-4 h-4 text-primary ${isScanning ? 'animate-spin' : ''}`}
+                        />
+                        <span>{isCloud ? 'Check for New Tasks' : 'Scan Folder'}</span>
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={handleRescanDir}
-                      disabled={isScanning}
-                      className="clay-btn-secondary inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold cursor-pointer"
-                    >
-                      <RefreshCw className={`w-4 h-4 text-primary ${isScanning ? 'animate-spin' : ''}`} />
-                      <span>Scan Folder</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleExportCsv}
-                      disabled={stats.completed === 0}
-                      className="clay-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-45"
-                    >
-                      <FileSpreadsheet className="w-4 h-4" />
-                      <span>Export CSV ({stats.completed})</span>
-                    </button>
+                      {isStaff && (
+                        <button
+                          type="button"
+                          onClick={() => void handleExportCsv()}
+                          disabled={stats.completed === 0}
+                          className="clay-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-45"
+                        >
+                          <FileSpreadsheet className="w-4 h-4" />
+                          <span>Export CSV ({stats.completed})</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
+            </div>
+
+            {isStaff && (
+              <DatasetDrawer
+                rows={datasetRows}
+                onJumpToTask={handleJumpToTask}
+                onExportCsv={() => void handleExportCsv()}
+              />
             )}
-          </div>
+          </main>
+        </div>
+      )}
 
-          <DatasetDrawer
-            rows={datasetRows}
-            onJumpToTask={handleJumpToTask}
-            onExportCsv={handleExportCsv}
-          />
-        </main>
-      </div>
-
-      {settingsOpen && pipelineConfig && (
+      {settingsOpen && pipelineConfig && !isCloud && (
         <SettingsModal
           config={pipelineConfig}
           onSave={handleSaveConfig}

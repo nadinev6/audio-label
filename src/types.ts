@@ -4,8 +4,11 @@ export type CleanerMode = 'builtin' | 'mcp';
 
 export interface ProjectRecord {
   id: string;
+  slug?: string;
   name: string;
   description: string;
+  region?: string;
+  target_dialects?: string[];
   created_at: string;
 }
 
@@ -27,7 +30,7 @@ export interface LabelStudioResultItem {
 }
 
 export interface LabelStudioPrediction {
-  id?: number;
+  id?: number | string;
   model_version?: string;
   score?: number;
   result: LabelStudioResultItem[];
@@ -52,7 +55,7 @@ export interface LabelStudioTask {
     cleaner_method?: CleanerMode;
   };
   predictions: LabelStudioPrediction[];
-  annotations: LabelStudioAnnotation[];
+  annotations?: LabelStudioAnnotation[];
 }
 
 export interface AudioTask {
@@ -60,6 +63,7 @@ export interface AudioTask {
   task_number: number;
   sequence_index: number;
   project_id: string;
+  object_id?: string;
   filename: string;
   source_file: string;
   audio_path: string;
@@ -73,8 +77,11 @@ export interface AudioTask {
   raw_asr_text: string;
   verified_transcription: string;
   asr_source: string;
-  asr_confidence: number;
+  asr_confidence: number | null;
   reviewer: string | null;
+  required_annotations?: number;
+  completed_annotations?: number;
+  is_iaa?: boolean;
   created_at: string;
   updated_at: string;
   label_studio_task?: LabelStudioTask;
@@ -113,9 +120,61 @@ export interface WorkspaceStats {
   completed: number;
 }
 
+export type UserRole = 'admin' | 'qa' | 'labeler' | 'voice_artist' | 'both';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  display_name: string;
+  role: UserRole;
+  country?: string;
+  dialects?: string[];
+  languages: string[];
+}
+
+export interface VoiceUploadRecord {
+  id: string;
+  artist_id: string;
+  r2_key: string;
+  original_filename: string;
+  mime_type: string;
+  file_size_bytes: number;
+  duration_s: number | null;
+  country?: string;
+  dialects?: string[];
+  language: string;
+  accent: string;
+  gender: string;
+  age_group: string;
+  domain: string;
+  consent_granted: boolean;
+  consent_version: string;
+  notes: string;
+  status: 'uploaded' | 'cleaning' | 'queued' | 'rejected';
+  created_at: string;
+}
+
+export interface IaaAnnotationPair {
+  task_id: string;
+  task_number: number;
+  filename: string;
+  audio_path: string;
+  raw_asr_text: string;
+  annotations: {
+    id: string;
+    reviewer_id: string;
+    reviewer_name: string;
+    verified_transcription: string;
+    metadata_tags: string[];
+    time_spent_ms: number;
+    qa_status: 'submitted' | 'approved' | 'rejected';
+    submitted_at: string;
+  }[];
+}
+
 export interface WorkspaceResponse {
   project: ProjectRecord;
-  projects: ProjectRecord[];
+  projects?: ProjectRecord[];
   tasks: AudioTask[];
   stats: WorkspaceStats;
   datasetRows: DatasetRow[];

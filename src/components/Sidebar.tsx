@@ -1,5 +1,6 @@
 import { CheckCircle2, Clock, FolderSearch, RefreshCw, SkipForward, X } from 'lucide-react';
 import { formatMmSs } from '../lib/waveform';
+import { AlgoliaPrecedentLookup } from './AlgoliaQaInspector';
 import type { AudioTask, TaskStatus, WorkspaceStats } from '../types';
 
 interface SidebarProps {
@@ -10,6 +11,7 @@ interface SidebarProps {
   stats: WorkspaceStats;
   freshAudioDir: string;
   isScanning: boolean;
+  canScan?: boolean;
   onChangeFilter: (status: TaskStatus) => void;
   onSelectTask: (taskId: string) => void;
   onRescanDir: () => void;
@@ -24,6 +26,7 @@ export function Sidebar({
   stats,
   freshAudioDir,
   isScanning,
+  canScan = true,
   onChangeFilter,
   onSelectTask,
   onRescanDir,
@@ -76,16 +79,18 @@ export function Sidebar({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={onRescanDir}
-                  disabled={isScanning}
-                  title="Scan FRESH_AUDIO_DIR for new 30s clips"
-                  className="clay-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 text-primary ${isScanning ? 'animate-spin' : ''}`} />
-                  <span>{isScanning ? 'Scanning' : 'Scan'}</span>
-                </button>
+                {canScan && (
+                  <button
+                    type="button"
+                    onClick={onRescanDir}
+                    disabled={isScanning}
+                    title="Scan FRESH_AUDIO_DIR for new 30s clips"
+                    className="clay-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-primary ${isScanning ? 'animate-spin' : ''}`} />
+                    <span>{isScanning ? 'Scanning' : 'Scan'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -198,6 +203,7 @@ export function Sidebar({
               })
             )}
           </div>
+          <AlgoliaPrecedentLookup />
         </div>
       </aside>
     </>

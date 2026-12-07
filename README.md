@@ -9,7 +9,7 @@
   </p>
 </div>
 
-Small self-hosted **audio-only** labeling shell: [Label Studio](https://labelstud.io/) embedded in the browser (`@heartexlabs/label-studio`) plus an optional **FastAPI** service that serves `public/tasks.json` and appends submissions to `data/annotations.jsonl` for your downstream pipeline.
+Small self-hosted **audio-only** labeling shell: [Label Studio](https://labelstud.io/) embedded in the browser (`@heartexlabs/label-studio`) plus an optional **Node/Express** service (`server.js`) that watches `FRESH_AUDIO_DIR`, slices WAVs >30s into 30s segments, runs optional MCP cleaning/enrichment, runs Hugging Face Whisper ASR, and serves tasks to the UI for review. Submissions are appended to `data/annotations.jsonl` for downstream pipelines.
 
 **Upstream repository:** [https://github.com/nadinev6/audio-label](https://github.com/nadinev6/audio-label)
 
@@ -20,45 +20,64 @@ The npm tarball for **1.8.x** currently ships without the prebuilt `build/` asse
 ## Prerequisites
 
 - Node.js 20+ recommended  
-- Python 3.10+ (optional, for the JSONL API)
+- Python 3.10+ (optional, for the legacy JSONL API in `server/label_studio_orchestrator.py`)
 
 ## Quick start (development)
 
-**Terminal 1 — API (saves to `data/annotations.jsonl`):**
+**Terminal 1 — Express API (serves tasks, runs ASR + MCP):**
 
 ```bash
-cd server
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# Unix:    source .venv/bin/activate
-pip install -r requirements.txt
-python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+npm run dev
 ```
 
-**Terminal 2 — Vite dev server (proxies `/api` → `http://127.0.0.1:8000`):**
+This starts the Express server on `http://localhost:3000` (proxied via Vite in Terminal 2). The server reads `FRESH_AUDIO_DIR` (default `./fresh_audio`), scans for audio files, segments them, runs optional MCP cleaning + HF ASR, and exposes `/api/workspace`, `/api/pipeline/scan`, etc.
+
+**Terminal 2 — Vite dev server (proxies `/api` → `http://localhost:3000`):**
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open the URL Vite prints (usually `http://localhost:5173`). Edit tasks in [`public/tasks.json`](public/tasks.json) (audio URLs must be reachable from your browser; configure **CORS** on the file host if it differs from the UI origin).
+Open the URL Vite prints (usually `http://localhost:5173`). The UI loads tasks from the Express API — no static `public/tasks.json` to edit.
 
-### Frontend-only (no Python)
+### Configuration (.env)
 
-If you only want to browse tasks statically, `npm run dev` can still load [`public/tasks.json`](public/tasks.json) via `/tasks.json`, but **Submit** will not persist unless the API is running.
+Copy `.env.example` to `.env` and set:
+
+```env
+# Audio directory (served via /audio/)
+FRESH_AUDIO_DIR=D:/path/to/your/fresh_audio
+
+# Hugging Face ASR (required for transcription)
+HF_API_TOKEN=hf_your_token_here
+HF_ASR_ENDPOINT_URL=https://api-inference.huggingface.co/models/openai/whisper-large-v3
+HF_LANGUAGE=en
+HF_PROMPT=
+
+# Optional: Custom MCP Server for cleaning & metadata enrichment
+MCP_SERVER_URL=
+MCP_AUTH_TOKEN=
+
+# Label Studio orchestration (optional)
+LABEL_STUDIO_URL=http://localhost:8080
+LABEL_STUDIO_API_KEY=
+LABEL_STUDIO_PROJECT_ID=
+```
+
+Set `MCP_SERVER_URL` to enable the MCP cleaner (metadata enrichment + custom audio cleaning). If unset, the built-in default 16kHz cleaner is used.
 
 ## Production-ish layout
 
 1. `npm run build` → static assets in `dist/`.
 2. Serve `dist/` with any static host (Nginx, S3, etc.).
-3. Run the FastAPI app (or your own service) behind the same origin or reverse-proxy **`/api`** to that service so the UI can POST annotations.
+3. Run the Express server (`npm start`) behind the same origin or reverse-proxy **`/api`** and **`/audio`** to that service so the UI can POST annotations and play audio.
 
 Each JSON line in `data/annotations.jsonl` includes `submitted_at`, `export_version`, `task_id`, `annotation`, and optional `meta`.
 
 ## Customizing labels
 
-Edit the `LABEL_CONFIG` template in [`src/main.js`](src/main.js) (`<AudioPlus>`, `<Labels>`). Keep label strings aligned with your downstream pipeline; bump `EXPORT_VERSION` when you change the shape meaningfully.
+Edit the label config in `LabelStudioPanel.tsx` (`buildLabelConfig`). Keep label strings aligned with your downstream pipeline.
 
 ## Future upgrades (optional)
 

@@ -1,0 +1,18 @@
+name = "audio-label-r2-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Set to your Cloudflare Pages URL in production, e.g. "https://audio-label.pages.dev"
+ALLOWED_ORIGIN = "*"
+# Your Supabase project URL, e.g. "https://xxxxx.supabase.co"
+SUPABASE_URL = ""
+# Backblaze B2 private bucket name (10 GB free, no card required, $0 egress via Cloudflare)
+B2_BUCKET_NAME = "audio-label-media"
+
+# Set secrets via CLI before deploying:
+#   npx wrangler secret put SUPABASE_ANON_KEY
+#   npx wrangler secret put SIGNING_SECRET
+#   npx wrangler secret put B2_KEY_ID
+#   npx wrangler secret put B2_APP_KEY
+#   npx wrangler secret put B2_BUCKET_ID

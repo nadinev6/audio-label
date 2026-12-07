@@ -5,6 +5,7 @@ dist/
 *.log
 data/*.jsonl
 data/*.db
+data/batch1_sample/
 .venv/
 venv/
 __pycache__/
@@ -12,3 +13,4 @@ __pycache__/
 .env
 .env.*
 .kilo/
+plans/
