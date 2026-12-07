@@ -218,28 +218,33 @@ export function TopBar({
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {!isCloud && isStaff && (
-            <>
-              <button
-                type="button"
-                onClick={onRescanDir}
-                disabled={isScanning}
-                title="Scan FRESH_AUDIO_DIR for new 30-second audio clips"
-                className="clay-btn-secondary hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-primary ${isScanning ? 'animate-spin' : ''}`} />
-                <span>{isScanning ? 'Scanning...' : 'Scan Folder'}</span>
-              </button>
+          {isStaff && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title={
+                isCloud
+                  ? 'Configure Hugging Face STT model (default: openai/whisper-large-v3) or fine-tuned endpoint'
+                  : 'Configure FRESH_AUDIO_DIR, Hugging Face ASR & Custom MCP Server'
+              }
+              className="clay-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-primary" />
+              <span className="hidden md:inline">{isCloud ? 'STT Model' : 'Pipeline'}</span>
+            </button>
+          )}
 
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="clay-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Settings2 className="w-3.5 h-3.5 text-primary" />
-                <span className="hidden md:inline">Pipeline</span>
-              </button>
-            </>
+          {!isCloud && isStaff && (
+            <button
+              type="button"
+              onClick={onRescanDir}
+              disabled={isScanning}
+              title="Scan FRESH_AUDIO_DIR for new 30-second audio clips"
+              className="clay-btn-secondary hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-primary ${isScanning ? 'animate-spin' : ''}`} />
+              <span>{isScanning ? 'Scanning...' : 'Scan Folder'}</span>
+            </button>
           )}
 
           {isStaff && (

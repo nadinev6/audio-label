@@ -9,6 +9,8 @@ export interface ProjectRecord {
   description: string;
   region?: string;
   target_dialects?: string[];
+  hf_model_url?: string;
+  hf_language?: string;
   created_at: string;
 }
 

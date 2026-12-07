@@ -9,6 +9,53 @@ import type {
   WorkspaceResponse,
 } from '../types';
 
+export const DEFAULT_HF_STT_MODEL = 'openai/whisper-large-v3';
+const SESSION_HF_TOKEN_KEY = 'audio_label_hf_session_token';
+const LOCAL_STT_PREFS_KEY = 'audio_label_stt_prefs_v1';
+
+export function getSessionHfToken(): string {
+  try {
+    return sessionStorage.getItem(SESSION_HF_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSessionHfToken(token: string): void {
+  try {
+    if (token) {
+      sessionStorage.setItem(SESSION_HF_TOKEN_KEY, token);
+    } else {
+      sessionStorage.removeItem(SESSION_HF_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadLocalSttPrefs(projectId: string): { hfModelUrl: string; hfLanguage: string } | null {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_STT_PREFS_KEY}:${projectId}`);
+    return raw ? (JSON.parse(raw) as { hfModelUrl: string; hfLanguage: string }) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalSttPrefs(projectId: string, prefs: { hfModelUrl: string; hfLanguage: string }): void {
+  try {
+    localStorage.setItem(`${LOCAL_STT_PREFS_KEY}:${projectId}`, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+function resolveHfEndpointUrl(modelOrUrl: string): string {
+  const trimmed = (modelOrUrl || '').trim() || DEFAULT_HF_STT_MODEL;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://router.huggingface.co/hf-inference/models/${trimmed.replace(/^\/+/, '')}`;
+}
+
 function requireSupabase() {
   if (!supabase) {
     throw new Error('Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.');
@@ -291,8 +338,16 @@ export const cloudApi = {
 
     const statsObj = (statsData || {}) as Record<string, number>;
 
+    const localStt = loadLocalSttPrefs(project.id);
+    const activeHfModel = project.hf_model_url || localStt?.hfModelUrl || DEFAULT_HF_STT_MODEL;
+    const activeHfLang = project.hf_language || localStt?.hfLanguage || 'auto';
+
     return {
-      project,
+      project: {
+        ...project,
+        hf_model_url: activeHfModel,
+        hf_language: activeHfLang,
+      },
       projects: projectRows || [project],
       tasks,
       stats: {
@@ -304,11 +359,11 @@ export const cloudApi = {
       datasetRows,
       pipelineConfig: {
         freshAudioDir: `Supabase Storage (${SUPABASE_STORAGE_BUCKET})`,
-        hfEndpointUrl: '',
-        hfHasToken: false,
-        hfLanguage: 'auto',
+        hfEndpointUrl: activeHfModel,
+        hfHasToken: Boolean(getSessionHfToken()),
+        hfLanguage: activeHfLang,
         hfPrompt: '',
-        hfUseMockFallback: true,
+        hfUseMockFallback: false,
         mcpUrl: '',
         mcpConnected: false,
         activeCleaner: 'builtin',
@@ -521,6 +576,154 @@ export const cloudApi = {
       .limit(100);
     if (error) throw new Error(error.message);
     return (data as VoiceUploadRecord[] | null) || [];
+  },
+
+  async saveProjectSttConfig(
+    projectId: string,
+    payload: { hfModelUrl: string; hfLanguage: string }
+  ): Promise<void> {
+    saveLocalSttPrefs(projectId, payload);
+    const client = requireSupabase();
+    const { error } = await client
+      .from('projects')
+      .update({
+        hf_model_url: payload.hfModelUrl,
+        hf_language: payload.hfLanguage,
+      })
+      .eq('id', projectId);
+
+    // Gracefully allow localStorage persistence if migration 004 hasn't been run yet
+    if (error && !error.message.toLowerCase().includes('column')) {
+      throw new Error(error.message);
+    }
+  },
+
+  async runHfSttForTask(
+    task: AudioTask,
+    options: { hfModelUrl: string; hfLanguage: string }
+  ): Promise<{ text: string; source: string }> {
+    const client = requireSupabase();
+    const sessionToken = getSessionHfToken();
+    const modelUrl = options.hfModelUrl.trim() || DEFAULT_HF_STT_MODEL;
+
+    // 1. Prefer Supabase Edge Function `hf-asr` (avoids CORS & uses server-side HF_API_TOKEN)
+    let text = '';
+    let source = modelUrl;
+    let edgeError: string | null = null;
+
+    try {
+      const { data, error } = await client.functions.invoke('hf-asr', {
+        body: {
+          audio_url: task.audio_path,
+          model_url: modelUrl,
+          language: options.hfLanguage,
+          ...(sessionToken ? { hf_token: sessionToken } : {}),
+        },
+      });
+      if (!error && data && typeof (data as { text?: string }).text === 'string') {
+        text = String((data as { text: string }).text).trim();
+        source = String((data as { source?: string }).source || modelUrl);
+      } else if (error) {
+        edgeError = error.message;
+      }
+    } catch (err) {
+      edgeError = err instanceof Error ? err.message : 'Edge Function unavailable';
+    }
+
+    // 2. Direct browser fallback if Edge Function isn't deployed yet and admin provided a session HF token
+    if (!text && sessionToken) {
+      const audioResp = await fetch(task.audio_path);
+      if (!audioResp.ok) {
+        throw new Error(`Could not download audio clip (${audioResp.status})`);
+      }
+      const audioBlob = await audioResp.blob();
+      const endpoint = resolveHfEndpointUrl(modelUrl);
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${sessionToken}`,
+        'Content-Type': audioBlob.type || 'audio/mpeg',
+      };
+      if (options.hfLanguage && options.hfLanguage !== 'auto') {
+        headers['X-Whisper-Language'] = options.hfLanguage;
+      }
+      const hfResp = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: audioBlob,
+      });
+      if (!hfResp.ok) {
+        const errText = await hfResp.text().catch(() => '');
+        throw new Error(`HF STT error (${hfResp.status}): ${errText.slice(0, 220)}`);
+      }
+      const payload = (await hfResp.json()) as
+        | Array<{ text?: string }>
+        | { text?: string; generated_text?: string };
+      const raw = Array.isArray(payload)
+        ? payload[0]?.text || ''
+        : payload?.text || payload?.generated_text || '';
+      text = String(raw).trim();
+    } else if (!text && edgeError) {
+      throw new Error(
+        `HF STT failed (${edgeError}). Deploy the hf-asr Supabase Edge Function or paste a session HF token in STT Model settings.`
+      );
+    }
+
+    // Persist draft into Supabase tasks table via RPC (falls back quietly if migration 004 not run yet)
+    const { error: rpcErr } = await client.rpc('update_task_asr_draft', {
+      p_task_id: task.id,
+      p_raw_asr_text: text,
+      p_asr_source: source,
+    });
+    if (rpcErr && !rpcErr.message.toLowerCase().includes('function')) {
+      console.warn('Could not persist ASR draft:', rpcErr.message);
+    }
+
+    return { text, source };
+  },
+
+  async batchPreTranscribePending(
+    profile: UserProfile,
+    projectId: string,
+    options: {
+      hfModelUrl: string;
+      hfLanguage: string;
+      onProgress?: (done: number, total: number) => void;
+    }
+  ): Promise<{ updated: number; failed: number }> {
+    const client = requireSupabase();
+    const { data, error } = await client
+      .from('tasks')
+      .select('*')
+      .eq('project_id', projectId)
+      .eq('status', 'pending')
+      .order('priority_score', { ascending: false })
+      .limit(50);
+
+    if (error) throw new Error(error.message);
+    const rows = (data as RawTaskRow[] | null) || [];
+    if (rows.length === 0) return { updated: 0, failed: 0 };
+
+    const signedMap = await signR2Keys(rows.map((r) => r.audio_key));
+    const tasks = rows.map((r) => mapTaskRow(r, signedMap));
+
+    let updated = 0;
+    let failed = 0;
+    for (let i = 0; i < tasks.length; i++) {
+      try {
+        await this.runHfSttForTask(tasks[i], {
+          hfModelUrl: options.hfModelUrl,
+          hfLanguage: options.hfLanguage,
+        });
+        updated++;
+      } catch (err) {
+        console.warn(`Batch STT failed for ${tasks[i].filename}:`, err);
+        failed++;
+      }
+      options.onProgress?.(i + 1, tasks.length);
+    }
+
+    // Touch profile to avoid unused warning if needed later
+    void profile;
+    return { updated, failed };
   },
 
   async exportVerifiedCsv(): Promise<void> {

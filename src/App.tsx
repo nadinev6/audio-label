@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, Info, RefreshCw, SkipForward, X } from 'lucide-react';
 import { AlgoliaQaInspector } from './components/AlgoliaQaInspector';
+import { CloudSttModal } from './components/CloudSttModal';
 import { DatasetDrawer } from './components/DatasetDrawer';
 import { LabelStudioPanel } from './components/LabelStudioPanel';
 import { LoginPage } from './components/LoginPage';
@@ -10,7 +11,7 @@ import { TopBar, type AppView } from './components/TopBar';
 import { VoiceArtistPortal } from './components/VoiceArtistPortal';
 import { useAuth } from './contexts/AuthContext';
 import { loadThemePreference, persistThemePreference, reviewApi } from './lib/api';
-import { cloudApi } from './lib/cloudApi';
+import { cloudApi, DEFAULT_HF_STT_MODEL } from './lib/cloudApi';
 import type {
   AudioTask,
   DatasetRow,
@@ -229,16 +230,37 @@ export function App() {
 
   const handleRerunAsr = useCallback(
     async (taskId: string) => {
-      if (isCloud) {
-        pushToast({
-          tone: 'info',
-          title: 'Offline ASR Mode',
-          detail: 'Draft ASR is generated offline via Dataset scripts to keep cloud hosting at $0/mo.',
-        });
-        return;
-      }
       setIsRerunningAsr(true);
       try {
+        if (isCloud) {
+          const targetTask = tasks.find((t) => t.id === taskId);
+          if (!targetTask) throw new Error('Task not found');
+          const modelUrl =
+            project?.hf_model_url || pipelineConfig?.hfEndpointUrl || DEFAULT_HF_STT_MODEL;
+          const language = project?.hf_language || pipelineConfig?.hfLanguage || 'auto';
+          const result = await cloudApi.runHfSttForTask(targetTask, {
+            hfModelUrl: modelUrl,
+            hfLanguage: language,
+          });
+          setTasks((prev) =>
+            prev.map((t) =>
+              t.id === taskId
+                ? {
+                    ...t,
+                    raw_asr_text: result.text,
+                    verified_transcription: result.text,
+                    asr_source: result.source,
+                  }
+                : t
+            )
+          );
+          pushToast({
+            tone: 'success',
+            title: 'Hugging Face STT refreshed',
+            detail: `Model: ${result.source}`,
+          });
+          return;
+        }
         const res = await reviewApi.rerunAsr(taskId);
         applyWorkspace(res, taskId);
         pushToast({
@@ -258,7 +280,7 @@ export function App() {
         setIsRerunningAsr(false);
       }
     },
-    [applyWorkspace, isCloud, pushToast]
+    [applyWorkspace, isCloud, pipelineConfig, project, pushToast, tasks]
   );
 
   const handleRescanDir = useCallback(async () => {
@@ -614,6 +636,45 @@ export function App() {
         <SettingsModal
           config={pipelineConfig}
           onSave={handleSaveConfig}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {settingsOpen && isCloud && project && profile && (
+        <CloudSttModal
+          projectName={project.name}
+          initialModelUrl={
+            project.hf_model_url || pipelineConfig?.hfEndpointUrl || DEFAULT_HF_STT_MODEL
+          }
+          initialLanguage={project.hf_language || pipelineConfig?.hfLanguage || 'auto'}
+          pendingCount={stats.pending}
+          onSave={async (payload) => {
+            await cloudApi.saveProjectSttConfig(project.id, payload);
+            setProject((prev) =>
+              prev
+                ? { ...prev, hf_model_url: payload.hfModelUrl, hf_language: payload.hfLanguage }
+                : prev
+            );
+            setPipelineConfig((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    hfEndpointUrl: payload.hfModelUrl,
+                    hfLanguage: payload.hfLanguage,
+                  }
+                : prev
+            );
+            pushToast({
+              tone: 'success',
+              title: 'STT model updated',
+              detail: `Active model: ${payload.hfModelUrl}`,
+            });
+          }}
+          onBatchTranscribe={async (payload) => {
+            const res = await cloudApi.batchPreTranscribePending(profile, project.id, payload);
+            await fetchInitialWorkspace();
+            return res;
+          }}
           onClose={() => setSettingsOpen(false)}
         />
       )}
