@@ -142,6 +142,13 @@ export const DOMAIN_OPTIONS = [
   { value: 'health', label: 'Health / Community' },
 ] as const;
 
+export const RECORDING_ENVIRONMENT_OPTIONS = [
+  { value: 'quiet', label: 'Quiet Room / Studio' },
+  { value: 'indoor_ambient', label: 'Indoor Ambient (fan / distant sound)' },
+  { value: 'outdoor', label: 'Outdoor / Street' },
+  { value: 'noisy', label: 'Noisy / Cafe / Crowd' },
+] as const;
+
 export function getDialectsForCountry(country: string): string[] {
   if (country in COUNTRY_DIALECT_OPTIONS) {
     return COUNTRY_DIALECT_OPTIONS[country as Exclude<CountryOption, 'Other'>];

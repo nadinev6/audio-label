@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  BookOpen,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   FileAudio,
   Globe,
   Mic,
+  Plus,
   RefreshCw,
   ShieldCheck,
+  SkipForward,
   Square,
   Trash2,
   Upload,
@@ -16,11 +21,13 @@ import { cloudApi, signR2Keys } from '../lib/cloudApi';
 import {
   COUNTRY_OPTIONS,
   DOMAIN_OPTIONS,
+  RECORDING_ENVIRONMENT_OPTIONS,
   getDialectsForCountry,
   type CountryOption,
 } from '../lib/dialects';
 import { isCloudMode } from '../lib/supabase';
-import type { UserProfile, VoiceUploadRecord } from '../types';
+import type { PromptDeckRecord, UserProfile, VoiceUploadRecord } from '../types';
+import { PromptDeckManagerModal } from './PromptDeckManagerModal';
 
 interface VoiceArtistPortalProps {
   profile: UserProfile;
@@ -30,6 +37,43 @@ interface VoiceArtistPortalProps {
     detail?: string;
   }) => void;
 }
+
+const LOCAL_PREVIEW_DECKS: PromptDeckRecord[] = [
+  {
+    id: 'local-za-starter',
+    project_id: null,
+    title: 'South African English — Starter Read-Aloud Deck',
+    country: 'South Africa',
+    dialect: 'South African English',
+    description: 'Local preview deck (run 005_prompt_decks.sql in Supabase to enable cloud decks).',
+    active: true,
+    created_at: new Date().toISOString(),
+    items: [
+      {
+        id: 'local-za-1',
+        deck_id: 'local-za-starter',
+        sequence_number: 1,
+        prompt_text:
+          "Howzit, I am just checking if my parcel will be delivered to Sandton before three o'clock this afternoon.",
+        notes: 'Natural conversational pace',
+        target_recordings: 3,
+        completed_recordings: 0,
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: 'local-za-2',
+        deck_id: 'local-za-starter',
+        sequence_number: 2,
+        prompt_text:
+          'Please turn left at the next robot and continue straight past the shopping centre.',
+        notes: 'Everyday directions',
+        target_recordings: 3,
+        completed_recordings: 0,
+        created_at: new Date().toISOString(),
+      },
+    ],
+  },
+];
 
 function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -51,6 +95,17 @@ function resolveInitialCountry(profileCountry?: string): CountryOption {
 }
 
 export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps) {
+  const isStaff = profile.role === 'admin' || profile.role === 'qa';
+
+  // Studio mode: Read-Aloud Teleprompter vs Free-Form / Upload
+  const [studioMode, setStudioMode] = useState<'prompts' | 'freeform'>('prompts');
+  const [decks, setDecks] = useState<PromptDeckRecord[]>(isCloudMode ? [] : LOCAL_PREVIEW_DECKS);
+  const [selectedDeckId, setSelectedDeckId] = useState<string>(
+    isCloudMode ? '' : LOCAL_PREVIEW_DECKS[0].id
+  );
+  const [promptIndex, setPromptIndex] = useState<number>(0);
+  const [deckModalOpen, setDeckModalOpen] = useState(false);
+
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [durationSec, setDurationSec] = useState<number | null>(null);
@@ -62,7 +117,7 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<number | null>(null);
 
-  // Region & dialect metadata (aligned with Accent Labs CareersPage.tsx + Madagascar)
+  // Region, dialect & recording condition metadata
   const initialCountry = resolveInitialCountry(profile.country);
   const [country, setCountry] = useState<CountryOption>(initialCountry);
   const [customCountry, setCustomCountry] = useState(
@@ -78,7 +133,8 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
   const [otherDialect, setOtherDialect] = useState('');
   const [gender, setGender] = useState('');
   const [ageGroup, setAgeGroup] = useState('18-29');
-  const [domain, setDomain] = useState('spontaneous');
+  const [domain, setDomain] = useState('read');
+  const [recordingEnvironment, setRecordingEnvironment] = useState('quiet');
   const [notes, setNotes] = useState('');
   const [consentGranted, setConsentGranted] = useState(false);
 
@@ -88,8 +144,113 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
 
+  const activeDeck = useMemo(
+    () => decks.find((d) => d.id === selectedDeckId) || decks[0] || null,
+    [decks, selectedDeckId]
+  );
+
+  const recordedPromptIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const u of uploads) {
+      if (u.artist_id === profile.id && u.prompt_item_id) {
+        ids.add(u.prompt_item_id);
+      }
+    }
+    return ids;
+  }, [uploads, profile.id]);
+
+  const activePrompt = activeDeck?.items[promptIndex] || null;
+
+  const deckProgressCount = useMemo(() => {
+    if (!activeDeck) return 0;
+    return activeDeck.items.filter((item) => recordedPromptIds.has(item.id)).length;
+  }, [activeDeck, recordedPromptIds]);
+
   const availableDialects = country === 'Other' ? [] : getDialectsForCountry(country);
   const hasOtherDialect = selectedDialects.includes('Other');
+
+  const syncMetadataToDeck = useCallback((deck: PromptDeckRecord) => {
+    if (deck.country && (COUNTRY_OPTIONS as readonly string[]).includes(deck.country)) {
+      setCountry(deck.country as CountryOption);
+      setCustomCountry('');
+      const validDialects = getDialectsForCountry(deck.country);
+      if (deck.dialect && validDialects.includes(deck.dialect)) {
+        setSelectedDialects([deck.dialect]);
+      } else if (validDialects.length > 0) {
+        setSelectedDialects([validDialects[0]]);
+      }
+    }
+    setDomain('read');
+  }, []);
+
+  const loadDecksAndUploads = useCallback(async () => {
+    if (!isCloudMode) return;
+    setLoadingHistory(true);
+    try {
+      const [deckList, uploadList] = await Promise.all([
+        cloudApi.listPromptDecks(),
+        cloudApi.listVoiceUploads(),
+      ]);
+      setDecks(deckList);
+      setUploads(uploadList);
+
+      if (deckList.length > 0) {
+        setSelectedDeckId((prev) => {
+          if (prev && deckList.some((d) => d.id === prev)) return prev;
+          const matched = profile.country
+            ? deckList.find((d) => d.country.toLowerCase() === profile.country!.toLowerCase())
+            : undefined;
+          const chosen = matched || deckList[0];
+          syncMetadataToDeck(chosen);
+          return chosen.id;
+        });
+      }
+
+      const urls = await signR2Keys(uploadList.map((u) => u.r2_key));
+      setSignedUrls(urls);
+    } catch (err) {
+      onNotify({
+        tone: 'error',
+        title: 'Failed to load Voice Studio data',
+        detail: err instanceof Error ? err.message : 'Unknown error',
+      });
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [onNotify, profile.country, syncMetadataToDeck]);
+
+  useEffect(() => {
+    void loadDecksAndUploads();
+  }, [loadDecksAndUploads]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (timerRef.current) window.clearInterval(timerRef.current);
+    };
+  }, [previewUrl]);
+
+  const handleSelectDeck = (deckId: string) => {
+    setSelectedDeckId(deckId);
+    const chosen = decks.find((d) => d.id === deckId);
+    if (chosen) {
+      syncMetadataToDeck(chosen);
+      const firstUnrecorded = chosen.items.findIndex((i) => !recordedPromptIds.has(i.id));
+      setPromptIndex(firstUnrecorded >= 0 ? firstUnrecorded : 0);
+    }
+  };
+
+  const jumpToNextUnrecorded = (afterIndex = promptIndex) => {
+    if (!activeDeck || activeDeck.items.length === 0) return;
+    for (let offset = 1; offset <= activeDeck.items.length; offset++) {
+      const idx = (afterIndex + offset) % activeDeck.items.length;
+      if (!recordedPromptIds.has(activeDeck.items[idx].id)) {
+        setPromptIndex(idx);
+        return;
+      }
+    }
+    setPromptIndex((afterIndex + 1) % activeDeck.items.length);
+  };
 
   const handleCountryChange = (next: CountryOption) => {
     setCountry(next);
@@ -108,36 +269,6 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
       prev.includes(dialect) ? prev.filter((d) => d !== dialect) : [...prev, dialect]
     );
   };
-
-  const loadUploads = useCallback(async () => {
-    if (!isCloudMode) return;
-    setLoadingHistory(true);
-    try {
-      const list = await cloudApi.listVoiceUploads();
-      setUploads(list);
-      const urls = await signR2Keys(list.map((u) => u.r2_key));
-      setSignedUrls(urls);
-    } catch (err) {
-      onNotify({
-        tone: 'error',
-        title: 'Failed to load uploads',
-        detail: err instanceof Error ? err.message : 'Unknown error',
-      });
-    } finally {
-      setLoadingHistory(false);
-    }
-  }, [onNotify]);
-
-  useEffect(() => {
-    void loadUploads();
-  }, [loadUploads]);
-
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      if (timerRef.current) window.clearInterval(timerRef.current);
-    };
-  }, [previewUrl]);
 
   const attachAudioFile = (file: File, knownDuration?: number) => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -207,8 +338,10 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
         const slugTag = (selectedDialects[0] || country)
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '_')
-          .slice(0, 28);
-        const file = new File([blob], `voice_${slugTag}_${stamp}.webm`, {
+          .slice(0, 24);
+        const promptPart =
+          studioMode === 'prompts' && activePrompt ? `_p${activePrompt.sequence_number}` : '';
+        const file = new File([blob], `voice_${slugTag}${promptPart}_${stamp}.webm`, {
           type: blob.type || 'audio/webm',
         });
         attachAudioFile(file, elapsed);
@@ -295,6 +428,7 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
     setUploading(true);
     try {
       const primaryDialect = resolvedDialects[0];
+      const isPrompted = studioMode === 'prompts' && Boolean(activePrompt);
       const created = await cloudApi.uploadVoiceClip(profile, selectedFile, {
         duration_s: durationSec,
         country: resolvedCountry,
@@ -303,18 +437,26 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
         accent: primaryDialect,
         gender,
         age_group: ageGroup,
-        domain,
+        domain: isPrompted ? 'read' : domain,
+        recording_environment: recordingEnvironment,
+        prompt_item_id: isPrompted ? activePrompt!.id : null,
+        prompt_text: isPrompted ? activePrompt!.prompt_text : '',
         consent_granted: consentGranted,
         notes: notes.trim(),
       });
       onNotify({
         tone: 'success',
-        title: 'Audio clip uploaded',
-        detail: `Saved ${created.original_filename} (${resolvedCountry} · ${primaryDialect}) to Supabase Storage.`,
+        title: isPrompted ? `Prompt #${activePrompt!.sequence_number} saved!` : 'Audio clip uploaded',
+        detail: isPrompted
+          ? 'Loaded next prompt sentence automatically.'
+          : `Saved ${created.original_filename} (${resolvedCountry} · ${primaryDialect}) to Supabase Storage.`,
       });
       clearSelection();
       setNotes('');
-      await loadUploads();
+      await loadDecksAndUploads();
+      if (isPrompted) {
+        jumpToNextUnrecorded(promptIndex);
+      }
     } catch (err) {
       onNotify({
         tone: 'error',
@@ -329,16 +471,26 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
   return (
     <div className="max-w-5xl w-full mx-auto p-3 sm:p-5 space-y-5 overflow-y-auto">
       <div className="clay-card p-6 space-y-5">
+        {/* Header & Mode Switcher */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-display text-lg font-bold text-foreground">Voice Artist Studio</h2>
             <p className="text-xs text-muted-foreground mt-1">
-              Record directly in a quiet room with a wired mic, or upload WAV/FLAC/MP3/M4A clips
-              (max 50 MB). Select your region and all dialects spoken in the clip (multi-select
-              supported for code-switching).
+              Read directly from a curated prompt deck (auto-pairs text + audio) or record/upload
+              spontaneous speech clips (max 50 MB).
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isStaff && (
+              <button
+                type="button"
+                onClick={() => setDeckModalOpen(true)}
+                className="clay-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Prompt Deck
+              </button>
+            )}
             {profile.country && (
               <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-primary/10 text-[11px] font-medium text-primary">
                 <Globe className="w-3 h-3" />
@@ -346,73 +498,257 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
               </span>
             )}
             <span className="px-3 py-1 rounded-full bg-muted text-[11px] font-mono text-muted-foreground">
-              Artist: {profile.display_name}
+              {profile.display_name}
             </span>
           </div>
         </div>
 
-        {/* Capture Controls: Record OR Upload */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-muted/60 p-4 border border-border/60 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                <Mic className="w-4 h-4 text-primary" />
-                Record in Browser
-              </span>
-              {isRecording && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-mono text-destructive font-semibold">
-                  <span className="w-2 h-2 rounded-full bg-destructive animate-pulse" />
-                  {formatDuration(recordSeconds)}
+        {/* Studio Mode Switcher: Prompt Deck Teleprompter vs Free-Form */}
+        <div className="inline-flex gap-1.5 p-1 rounded-2xl bg-muted shadow-[var(--clay-shadow-inset)]">
+          <button
+            type="button"
+            onClick={() => {
+              setStudioMode('prompts');
+              setDomain('read');
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              studioMode === 'prompts'
+                ? 'bg-card text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-primary" />
+            Read-Aloud Prompt Deck ({decks.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStudioMode('freeform');
+              setDomain('spontaneous');
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              studioMode === 'freeform'
+                ? 'bg-card text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Mic className="w-3.5 h-3.5 text-accent" />
+            Free-Form / File Upload
+          </button>
+        </div>
+
+        {/* ── TELEPROMPTER READ-ALOUD PROMPT DECK ─────────────────────────── */}
+        {studioMode === 'prompts' && (
+          <div className="rounded-2xl bg-primary/5 border border-primary/25 p-5 space-y-4">
+            {decks.length === 0 ? (
+              <div className="text-center py-6 space-y-2">
+                <BookOpen className="w-6 h-6 text-primary mx-auto" />
+                <p className="text-xs font-semibold text-foreground">No Prompt Decks Available Yet</p>
+                <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
+                  Run <code>supabase/migrations/005_prompt_decks.sql</code> to load the starter South
+                  African English &amp; Madagascar decks, or click <strong>New Prompt Deck</strong>{' '}
+                  above to upload a <code>.txt</code> script.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                    <select
+                      aria-label="Select read-aloud prompt deck"
+                      value={activeDeck?.id || ''}
+                      onChange={(e) => handleSelectDeck(e.target.value)}
+                      className="max-w-full sm:max-w-md px-3 py-2 rounded-xl bg-card border border-border/80 text-xs font-semibold text-foreground cursor-pointer"
+                    >
+                      {decks.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          [{d.country || 'Global'}] {d.title} ({d.items.length} prompts)
+                        </option>
+                      ))}
+                    </select>
+                    {activeDeck?.dialect && (
+                      <span className="px-2.5 py-1 rounded-full bg-card border border-border/60 text-[11px] font-medium text-primary">
+                        {activeDeck.dialect}
+                      </span>
+                    )}
+                  </div>
+
+                  {activeDeck && (
+                    <div className="text-xs font-mono text-muted-foreground">
+                      Recorded by you:{' '}
+                      <strong className="text-primary">
+                        {deckProgressCount} / {activeDeck.items.length}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+
+                {/* Progress Bar */}
+                {activeDeck && activeDeck.items.length > 0 && (
+                  <div className="h-2 rounded-full bg-muted overflow-hidden">
+                    <div
+                      className="h-full bg-primary transition-all duration-300"
+                      style={{
+                        width: `${Math.round((deckProgressCount / activeDeck.items.length) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* Big Readable Teleprompter Card */}
+                {activePrompt && activeDeck && (
+                  <div className="rounded-2xl bg-card border border-border/80 p-6 space-y-4 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-primary">
+                          Prompt #{activePrompt.sequence_number} of {activeDeck.items.length}
+                        </span>
+                        {activePrompt.notes && (
+                          <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                            Tip: {activePrompt.notes}
+                          </span>
+                        )}
+                      </div>
+                      {recordedPromptIds.has(activePrompt.id) && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-primary/15 text-primary font-semibold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Already recorded by you
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xl sm:text-2xl font-display font-semibold text-foreground leading-relaxed tracking-tight py-2">
+                      “{activePrompt.prompt_text}”
+                    </p>
+
+                    {/* Teleprompter Nav + Quick Record Controls */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/60">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPromptIndex(
+                              (promptIndex - 1 + activeDeck.items.length) % activeDeck.items.length
+                            )
+                          }
+                          className="clay-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          Prev
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => jumpToNextUnrecorded(promptIndex)}
+                          className="clay-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs cursor-pointer"
+                        >
+                          <SkipForward className="w-3.5 h-3.5 text-accent" />
+                          Next Unrecorded
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPromptIndex((promptIndex + 1) % activeDeck.items.length)
+                          }
+                          className="clay-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs cursor-pointer"
+                        >
+                          Next
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {!isRecording ? (
+                          <button
+                            type="button"
+                            onClick={() => void startRecording()}
+                            className="clay-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold cursor-pointer"
+                          >
+                            <Mic className="w-4 h-4" />
+                            {selectedFile ? 'Re-Record Prompt' : 'Record This Prompt'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={stopRecording}
+                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-destructive text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Square className="w-4 h-4" />
+                            Stop ({formatDuration(recordSeconds)})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Capture Controls for Free-Form / File Upload Mode */}
+        {studioMode === 'freeform' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-2xl bg-muted/60 p-4 border border-border/60 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                  <Mic className="w-4 h-4 text-primary" />
+                  Record in Browser
                 </span>
-              )}
+                {isRecording && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-mono text-destructive font-semibold">
+                    <span className="w-2 h-2 rounded-full bg-destructive animate-pulse" />
+                    {formatDuration(recordSeconds)}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Aim for 10–30 second natural utterances. Echo cancellation is disabled automatically
+                to preserve authentic acoustic quality.
+              </p>
+              <div className="flex items-center gap-2">
+                {!isRecording ? (
+                  <button
+                    type="button"
+                    onClick={() => void startRecording()}
+                    className="clay-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold cursor-pointer"
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    Start Recording
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={stopRecording}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-destructive text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5" />
+                    Stop ({formatDuration(recordSeconds)})
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              Aim for 10–30 second natural utterances. Echo cancellation is disabled automatically
-              to preserve authentic acoustic quality.
-            </p>
-            <div className="flex items-center gap-2">
-              {!isRecording ? (
-                <button
-                  type="button"
-                  onClick={startRecording}
-                  className="clay-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  <Mic className="w-3.5 h-3.5" />
-                  Start Recording
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={stopRecording}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-destructive text-white text-xs font-semibold cursor-pointer"
-                >
-                  <Square className="w-3.5 h-3.5" />
-                  Stop ({formatDuration(recordSeconds)})
-                </button>
-              )}
-            </div>
-          </div>
 
-          <div className="rounded-2xl bg-muted/60 p-4 border border-border/60 space-y-3">
-            <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-              <Upload className="w-4 h-4 text-primary" />
-              Upload Pre-Recorded File
-            </span>
-            <p className="text-[11px] text-muted-foreground">
-              16 kHz+ mono WAV or FLAC preferred; MP3, M4A, OGG, and WebM also accepted.
-            </p>
-            <label className="clay-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold cursor-pointer">
-              <FileAudio className="w-3.5 h-3.5 text-primary" />
-              <span>Choose Audio File</span>
-              <input
-                type="file"
-                accept="audio/*,.wav,.flac,.mp3,.m4a,.ogg,.webm"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-            </label>
+            <div className="rounded-2xl bg-muted/60 p-4 border border-border/60 space-y-3">
+              <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                <Upload className="w-4 h-4 text-primary" />
+                Upload Pre-Recorded File (incl. Lig-Aikuma WAVs)
+              </span>
+              <p className="text-[11px] text-muted-foreground">
+                16 kHz+ mono WAV or FLAC preferred; MP3, M4A, OGG, and WebM also accepted.
+              </p>
+              <label className="clay-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold cursor-pointer">
+                <FileAudio className="w-3.5 h-3.5 text-primary" />
+                <span>Choose Audio File</span>
+                <input
+                  type="file"
+                  accept="audio/*,.wav,.flac,.mp3,.m4a,.ogg,.webm"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+              </label>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Active Audio Preview */}
         {selectedFile && previewUrl && (
@@ -439,7 +775,7 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
           </div>
         )}
 
-        {/* Region, Dialect & Speaker Metadata + Mandatory Consent Form */}
+        {/* Region, Environment, Dialect & Speaker Metadata + Mandatory Consent Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <label className="space-y-1 text-xs">
@@ -472,19 +808,36 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
             )}
 
             <label className="space-y-1 text-xs">
-              <span className="font-medium text-foreground">Speaking Style / Domain</span>
+              <span className="font-medium text-foreground">Recording Environment</span>
               <select
-                value={domain}
-                onChange={(e) => setDomain(e.target.value)}
+                value={recordingEnvironment}
+                onChange={(e) => setRecordingEnvironment(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-muted border border-border/70 text-foreground"
               >
-                {DOMAIN_OPTIONS.map((d) => (
-                  <option key={d.value} value={d.value}>
-                    {d.label}
+                {RECORDING_ENVIRONMENT_OPTIONS.map((env) => (
+                  <option key={env.value} value={env.value}>
+                    {env.label}
                   </option>
                 ))}
               </select>
             </label>
+
+            {studioMode === 'freeform' && (
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">Speaking Style / Domain</span>
+                <select
+                  value={domain}
+                  onChange={(e) => setDomain(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-muted border border-border/70 text-foreground"
+                >
+                  {DOMAIN_OPTIONS.map((d) => (
+                    <option key={d.value} value={d.value}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <label className="space-y-1 text-xs">
               <span className="font-medium text-foreground">Speaker Gender (optional)</span>
@@ -514,7 +867,7 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
               </select>
             </label>
 
-            <label className="space-y-1 text-xs sm:col-span-2 lg:col-span-1">
+            <label className="space-y-1 text-xs">
               <span className="font-medium text-foreground">Notes / City / Mic (optional)</span>
               <input
                 type="text"
@@ -613,7 +966,11 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
               className="clay-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-45"
             >
               <Upload className="w-4 h-4" />
-              {uploading ? 'Uploading...' : 'Submit Recording'}
+              {uploading
+                ? 'Uploading...'
+                : studioMode === 'prompts' && activePrompt
+                ? 'Submit & Next Prompt'
+                : 'Submit Recording'}
             </button>
           </div>
         </form>
@@ -632,7 +989,7 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
           </div>
           <button
             type="button"
-            onClick={() => void loadUploads()}
+            onClick={() => void loadDecksAndUploads()}
             disabled={loadingHistory}
             className="clay-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
           >
@@ -644,7 +1001,7 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
         {uploads.length === 0 ? (
           <p className="text-xs text-muted-foreground py-6 text-center">
             {isCloudMode
-              ? 'No voice uploads yet. Record or upload your first clip above.'
+              ? 'No voice uploads yet. Record a prompt above to get started.'
               : 'Connect Supabase env vars to enable cloud voice uploads.'}
           </p>
         ) : (
@@ -652,9 +1009,9 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr className="border-b border-border text-muted-foreground">
-                  <th className="py-2 pr-3">File</th>
+                  <th className="py-2 pr-3">File &amp; Prompt</th>
                   <th className="py-2 pr-3">Region / Dialects</th>
-                  <th className="py-2 pr-3">Duration</th>
+                  <th className="py-2 pr-3">Env / Dur</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2">Preview</th>
                 </tr>
@@ -662,24 +1019,32 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
               <tbody>
                 {uploads.map((u) => (
                   <tr key={u.id} className="border-b border-border/50">
-                    <td className="py-2.5 pr-3 font-mono text-[11px] text-foreground">
-                      {u.original_filename}
+                    <td className="py-2.5 pr-3 max-w-[260px]">
+                      <div className="font-mono text-[11px] text-foreground truncate">
+                        {u.original_filename}
+                      </div>
+                      {u.prompt_text && (
+                        <div className="text-[11px] text-muted-foreground line-clamp-2 mt-0.5">
+                          “{u.prompt_text}”
+                        </div>
+                      )}
                       <div className="text-[10px] text-muted-foreground">
                         {formatBytes(u.file_size_bytes)}
                       </div>
                     </td>
                     <td className="py-2.5 pr-3">
-                      <div className="font-medium text-foreground">
-                        {u.country || '—'}
-                      </div>
+                      <div className="font-medium text-foreground">{u.country || '—'}</div>
                       <div className="text-[11px] text-muted-foreground">
                         {u.dialects && u.dialects.length > 0
                           ? u.dialects.join(', ')
                           : `${u.language} / ${u.accent}`}
                       </div>
                     </td>
-                    <td className="py-2.5 pr-3 font-mono">
-                      {u.duration_s ? `${u.duration_s}s` : '—'}
+                    <td className="py-2.5 pr-3 font-mono text-[11px]">
+                      <div>{u.recording_environment || 'quiet'}</div>
+                      <div className="text-muted-foreground">
+                        {u.duration_s ? `${u.duration_s}s` : '—'}
+                      </div>
                     </td>
                     <td className="py-2.5 pr-3">
                       <span
@@ -713,6 +1078,56 @@ export function VoiceArtistPortal({ profile, onNotify }: VoiceArtistPortalProps)
           </div>
         )}
       </div>
+
+      {deckModalOpen && (
+        <PromptDeckManagerModal
+          onCreateDeck={async (payload) => {
+            if (!isCloudMode) {
+              const localId = `local-${Date.now()}`;
+              const created: PromptDeckRecord = {
+                id: localId,
+                project_id: null,
+                title: payload.title,
+                country: payload.country,
+                dialect: payload.dialect,
+                description: payload.description,
+                active: true,
+                created_at: new Date().toISOString(),
+                items: payload.items.map((item) => ({
+                  id: `${localId}-${item.sequence_number}`,
+                  deck_id: localId,
+                  sequence_number: item.sequence_number,
+                  prompt_text: item.prompt_text,
+                  notes: item.notes,
+                  target_recordings: payload.targetRecordings,
+                  completed_recordings: 0,
+                  created_at: new Date().toISOString(),
+                })),
+              };
+              setDecks((prev) => [created, ...prev]);
+              setSelectedDeckId(created.id);
+              setPromptIndex(0);
+              onNotify({
+                tone: 'success',
+                title: `Created local preview deck (${payload.items.length} prompts)`,
+              });
+              return;
+            }
+
+            const created = await cloudApi.createPromptDeck(profile, payload);
+            setDecks((prev) => [created, ...prev]);
+            setSelectedDeckId(created.id);
+            setPromptIndex(0);
+            syncMetadataToDeck(created);
+            onNotify({
+              tone: 'success',
+              title: `Prompt deck "${created.title}" published`,
+              detail: `${created.items.length} prompts are now live for Voice Artists.`,
+            });
+          }}
+          onClose={() => setDeckModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

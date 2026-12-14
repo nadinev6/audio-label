@@ -4,6 +4,8 @@ import type {
   DatasetRow,
   IaaAnnotationPair,
   ProjectRecord,
+  PromptDeckRecord,
+  PromptItemRecord,
   UserProfile,
   VoiceUploadRecord,
   WorkspaceResponse,
@@ -478,6 +480,9 @@ export const cloudApi = {
       gender: string;
       age_group: string;
       domain: string;
+      recording_environment: string;
+      prompt_item_id?: string | null;
+      prompt_text?: string;
       consent_granted: boolean;
       notes: string;
     }
@@ -538,6 +543,9 @@ export const cloudApi = {
       gender: meta.gender,
       age_group: meta.age_group,
       domain: meta.domain,
+      recording_environment: meta.recording_environment || 'quiet',
+      prompt_item_id: meta.prompt_item_id ?? null,
+      prompt_text: meta.prompt_text || '',
       consent_granted: true,
       consent_version: 'v1-2026',
       notes: meta.notes,
@@ -550,21 +558,148 @@ export const cloudApi = {
       .select('*')
       .single();
 
-    // Graceful fallback if migration 003 hasn't been applied yet
+    // Graceful fallback if migrations 003 / 005 haven't been applied yet
     if (error && error.message.toLowerCase().includes('column')) {
-      delete insertPayload.country;
-      delete insertPayload.dialects;
-      const retry = await client
+      delete insertPayload.recording_environment;
+      delete insertPayload.prompt_item_id;
+      delete insertPayload.prompt_text;
+      let retry = await client
         .from('voice_uploads')
         .insert(insertPayload)
         .select('*')
         .single();
+      if (retry.error && retry.error.message.toLowerCase().includes('column')) {
+        delete insertPayload.country;
+        delete insertPayload.dialects;
+        retry = await client
+          .from('voice_uploads')
+          .insert(insertPayload)
+          .select('*')
+          .single();
+      }
       data = retry.data;
       error = retry.error;
     }
 
     if (error) throw new Error(error.message);
+
+    if (meta.prompt_item_id) {
+      await client.rpc('mark_prompt_recorded', { p_prompt_item_id: meta.prompt_item_id });
+    }
+
     return data as VoiceUploadRecord;
+  },
+
+  async listPromptDecks(): Promise<PromptDeckRecord[]> {
+    const client = requireSupabase();
+    const { data, error } = await client
+      .from('prompt_decks')
+      .select('*, prompt_items(*)')
+      .eq('active', true)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      // Gracefully return empty if migration 005 hasn't been applied yet
+      if (
+        error.message.toLowerCase().includes('does not exist') ||
+        error.message.toLowerCase().includes('schema cache')
+      ) {
+        return [];
+      }
+      throw new Error(error.message);
+    }
+
+    return ((data as Array<Record<string, unknown>> | null) || []).map((deck) => {
+      const rawItems = Array.isArray(deck.prompt_items)
+        ? (deck.prompt_items as PromptItemRecord[])
+        : [];
+      rawItems.sort((a, b) => a.sequence_number - b.sequence_number);
+      return {
+        id: String(deck.id),
+        project_id: (deck.project_id as string | null) ?? null,
+        title: String(deck.title || ''),
+        country: String(deck.country || ''),
+        dialect: String(deck.dialect || ''),
+        description: String(deck.description || ''),
+        active: Boolean(deck.active),
+        created_at: String(deck.created_at || ''),
+        items: rawItems,
+      };
+    });
+  },
+
+  async createPromptDeck(
+    profile: UserProfile,
+    payload: {
+      title: string;
+      country: string;
+      dialect: string;
+      description: string;
+      targetRecordings: number;
+      items: { sequence_number: number; prompt_text: string; notes: string }[];
+    }
+  ): Promise<PromptDeckRecord> {
+    const client = requireSupabase();
+    const { data: deck, error: deckErr } = await client
+      .from('prompt_decks')
+      .insert({
+        title: payload.title.trim(),
+        country: payload.country.trim(),
+        dialect: payload.dialect.trim(),
+        description: payload.description.trim(),
+        active: true,
+        created_by: profile.id,
+      })
+      .select('*')
+      .single();
+
+    if (deckErr || !deck) {
+      throw new Error(deckErr?.message || 'Failed to create prompt deck');
+    }
+
+    const deckId = String(deck.id);
+    const rows = payload.items.map((item) => ({
+      deck_id: deckId,
+      sequence_number: item.sequence_number,
+      prompt_text: item.prompt_text,
+      notes: item.notes,
+      target_recordings: Math.max(1, payload.targetRecordings || 1),
+    }));
+
+    // Insert in chunks of 200 to handle large prompt decks smoothly
+    const insertedItems: PromptItemRecord[] = [];
+    for (let i = 0; i < rows.length; i += 200) {
+      const chunk = rows.slice(i, i + 200);
+      const { data: itemRows, error: itemErr } = await client
+        .from('prompt_items')
+        .insert(chunk)
+        .select('*');
+      if (itemErr) throw new Error(itemErr.message);
+      if (Array.isArray(itemRows)) {
+        insertedItems.push(...(itemRows as PromptItemRecord[]));
+      }
+    }
+
+    return {
+      id: deckId,
+      project_id: (deck.project_id as string | null) ?? null,
+      title: String(deck.title),
+      country: String(deck.country),
+      dialect: String(deck.dialect),
+      description: String(deck.description),
+      active: true,
+      created_at: String(deck.created_at),
+      items: insertedItems.sort((a, b) => a.sequence_number - b.sequence_number),
+    };
+  },
+
+  async archivePromptDeck(deckId: string): Promise<void> {
+    const client = requireSupabase();
+    const { error } = await client
+      .from('prompt_decks')
+      .update({ active: false })
+      .eq('id', deckId);
+    if (error) throw new Error(error.message);
   },
 
   async listVoiceUploads(): Promise<VoiceUploadRecord[]> {

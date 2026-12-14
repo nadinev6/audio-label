@@ -134,6 +134,29 @@ export interface UserProfile {
   languages: string[];
 }
 
+export interface PromptItemRecord {
+  id: string;
+  deck_id: string;
+  sequence_number: number;
+  prompt_text: string;
+  notes: string;
+  target_recordings: number;
+  completed_recordings: number;
+  created_at: string;
+}
+
+export interface PromptDeckRecord {
+  id: string;
+  project_id: string | null;
+  title: string;
+  country: string;
+  dialect: string;
+  description: string;
+  active: boolean;
+  created_at: string;
+  items: PromptItemRecord[];
+}
+
 export interface VoiceUploadRecord {
   id: string;
   artist_id: string;
@@ -149,6 +172,9 @@ export interface VoiceUploadRecord {
   gender: string;
   age_group: string;
   domain: string;
+  recording_environment?: string;
+  prompt_item_id?: string | null;
+  prompt_text?: string;
   consent_granted: boolean;
   consent_version: string;
   notes: string;
